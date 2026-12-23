@@ -1,0 +1,475 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Actors and components in C++"
+sheet: c
+module: c3
+meta: about 2 hours · after lesson 3-2 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Everything you placed in Sheets 1 and 2 was an actor made of components. Now you'll build both in C++: what the constructor may and may not do, BeginPlay, Tick and EndPlay, spawning and destroying actors at runtime, and writing your own component that any actor can use. The build is a crate spawner that keeps a set number of crates alive, and a spin-up rotator component you'll reuse later."
+video: vlX7E54IGWI
+videoNote: "A walk-through of writing an actor component in C++: creating the class, ticking it, and adding it to an actor. This lesson does the same, then pairs it with an actor that spawns other actors."
+more:
+  - jZfmYLeWV08
+next:
+  href: lessons/unreal-types/
+  label: "Next: strings, containers and logging"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>When each part runs
+
+<Fig name="c3-lifecycle" wide caption="Top: the order Unreal calls an actor's functions, from construction to garbage collection. Bottom: components are made once, in the constructor, with <b>CreateDefaultSubobject</b>. Scene components form the tree; plain actor components (like our rotator) hang off the actor with no transform." />
+
+| Function | Runs | Do here | Don't do here |
+|---|---|---|---|
+| **Constructor** | When the class default object (CDO) is made at startup, and again for every spawned or loaded actor | Create components, set default values, enable ticking | Touch the world, other actors, or timers: there may be no world yet |
+| **OnConstruction** | In the editor whenever the actor is placed, moved or edited, and on spawn | Rebuild things from properties (the Construction Script) | Gameplay logic |
+| **BeginPlay** | Once, when the game starts or the actor is spawned into a playing world | Find other actors, start timers, bind events | |
+| **Tick** | Every frame, if enabled | Smooth movement, checks that must be continuous | Expensive searches; use timers |
+| **EndPlay** | When destroyed, when the level unloads, or when the game ends | Clear timers, unbind from others' events, save | |
+
+<Callout kind="warn" title="The constructor runs more than you'd think">
+Unreal builds one **class default object** per class when the module loads, by calling your constructor. That object holds the defaults Blueprints and Details compare against. So a constructor that spawns an actor, reads a game setting or logs "spawned!" runs even with no game playing. Keep constructors to components and defaults.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Components in the constructor
+
+`CreateDefaultSubobject<T>(Name)` creates a component that belongs to the actor and every copy of it. The name must be unique within the actor and must not change later: saved levels and Blueprint children find components by this name. Then:
+
+- `SetRootComponent(X)` makes X the root, whose transform is the actor's.
+- `Y->SetupAttachment(X)` puts Y under X in the tree. In the constructor, use **SetupAttachment**, not `AttachToComponent`, which is for runtime.
+- A plain `UActorComponent` (no position) needs no attachment at all.
+
+<Callout kind="unity" title="Coming from Unity?">
+`CreateDefaultSubobject` is like adding components in a prefab, done in code: every instance gets them. `AddComponent<T>()` at runtime has a twin too (`NewObject` plus `RegisterComponent`, shown in exercise 3), but in Unreal you add most components in the constructor or a Blueprint, not at runtime.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>A component of your own
+
+A component is a reusable behaviour. Write it once and add it to a crate, a fan or a coin. Add a C++ class with parent **Actor Component**, named `SpinUpRotator`.
+
+<Code file="SpinUpRotator.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "SpinUpRotator.generated.h"
+
+// Spins its owner, speeding up to TargetRate. Add it to any actor.
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API USpinUpRotator : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    USpinUpRotator();
+
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType,
+                               FActorComponentTickFunction* ThisTickFunction) override;
+
+    // Start (or restart) spinning up from rest.
+    UFUNCTION(BlueprintCallable, Category = "Spin")
+    void StartSpin();
+
+    UFUNCTION(BlueprintCallable, Category = "Spin")
+    void StopSpin();
+
+protected:
+    virtual void BeginPlay() override;
+
+    // Full speed, degrees per second, around each axis.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spin")
+    FRotator TargetRate = FRotator(0.f, 180.f, 0.f);
+
+    // Seconds to go from rest to full speed.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spin", meta = (ClampMin = "0.01"))
+    float SpinUpTime = 1.5f;
+
+    UPROPERTY(EditAnywhere, Category = "Spin")
+    bool bStartOnBeginPlay = true;
+
+private:
+    float Alpha = 0.f;     // 0 = still, 1 = full speed
+    bool bSpinning = false;
+};
+```
+</Code>
+
+<Code file="SpinUpRotator.cpp" on="Source/MyGame/Private">
+```cpp
+#include "SpinUpRotator.h"
+#include "GameFramework/Actor.h"
+
+USpinUpRotator::USpinUpRotator()
+{
+    // Components don't tick unless asked, just like actors.
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.bStartWithTickEnabled = false;
+}
+
+void USpinUpRotator::BeginPlay()
+{
+    Super::BeginPlay();
+    if (bStartOnBeginPlay)
+    {
+        StartSpin();
+    }
+}
+
+void USpinUpRotator::StartSpin()
+{
+    Alpha = 0.f;
+    bSpinning = true;
+    SetComponentTickEnabled(true);
+}
+
+void USpinUpRotator::StopSpin()
+{
+    bSpinning = false;   // Tick keeps running to slow down, then turns itself off.
+}
+
+void USpinUpRotator::TickComponent(float DeltaTime, ELevelTick TickType,
+                                   FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+    const float Step = DeltaTime / SpinUpTime;
+    Alpha = FMath::Clamp(Alpha + (bSpinning ? Step : -Step), 0.f, 1.f);
+
+    if (AActor* Owner = GetOwner())
+    {
+        Owner->AddActorLocalRotation(TargetRate * (Alpha * DeltaTime));
+    }
+
+    if (!bSpinning && Alpha <= 0.f)
+    {
+        SetComponentTickEnabled(false);   // fully stopped: no need to tick
+    }
+}
+```
+</Code>
+
+Two habits to copy:
+
+- **Tick only when needed.** The component starts with ticking off and turns it on and off itself. A thousand idle components that tick cost frame time; a thousand that don't cost nothing.
+- **`GetOwner()` can be null** in odd cases (a component made on a template), so check it. The `if (AActor* Owner = GetOwner())` form declares and tests in one line.
+
+`BlueprintSpawnableComponent` puts it in the **Add** menu of every actor's Components panel, under **Custom**. Build, open `BP_Spinner` from lesson 3-1 or any crate, press **Add > Spin Up Rotator**, and Play.
+
+<Callout kind="tip" title="Unreal already has one">
+The engine's **Rotating Movement** component (lesson 2-1) spins actors too. Writing your own is how you learn the pattern, and the spin-up and stop behaviour is something it doesn't do. In a real project, check for an engine component before writing your own.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Spawning and destroying
+
+`GetWorld()->SpawnActor<T>(Class, Location, Rotation, Params)` makes a new actor in the running world. Its constructor runs, then `BeginPlay`. Two details matter:
+
+- Pass a **class** variable (`TSubclassOf<AActor>`), set in the editor, rather than a hard-coded C++ type. Then a designer can choose `BP_Crate`, with its mesh and sounds, instead of the bare C++ class.
+- **`FActorSpawnParameters`** sets the owner, the instigator (who caused this, used by damage) and what happens if the spot is blocked. `AdjustIfPossibleButAlwaysSpawn` nudges it out of the way.
+
+To remove an actor, call `Destroy()`. To remove it after some seconds, `SetLifeSpan(Seconds)`. Both call `EndPlay`; the memory is freed later by the garbage collector.
+
+<Callout kind="core" title="Spawn now, set up, then begin">
+`SpawnActor` runs `BeginPlay` before it returns, so values you set afterwards arrive too late for BeginPlay to see. When you need to set properties first, use `SpawnActorDeferred`, set the values, then call `FinishSpawning(Transform)`; BeginPlay runs then.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>The crate spawner
+
+Add an **Actor** class named `CrateSpawner`. It keeps `MaxAlive` crates in the world, spawning a new one every few seconds when one is destroyed.
+
+<Code file="CrateSpawner.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "CrateSpawner.generated.h"
+
+class UArrowComponent;
+class UBoxComponent;
+
+UCLASS()
+class MYGAME_API ACrateSpawner : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ACrateSpawner();
+
+    // Spawn one crate now, if below the limit. Returns the crate, or null.
+    UFUNCTION(BlueprintCallable, Category = "Spawner")
+    AActor* SpawnOne();
+
+    UFUNCTION(BlueprintPure, Category = "Spawner")
+    int32 GetAliveCount() const { return Alive.Num(); }
+
+protected:
+    virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+    UPROPERTY(VisibleAnywhere, Category = "Spawner")
+    TObjectPtr<UBoxComponent> Area;          // crates appear somewhere inside this box
+
+    UPROPERTY(VisibleAnywhere, Category = "Spawner")
+    TObjectPtr<UArrowComponent> Facing;
+
+    // What to spawn: pick BP_Crate here, not in code.
+    UPROPERTY(EditAnywhere, Category = "Spawner")
+    TSubclassOf<AActor> CrateClass;
+
+    UPROPERTY(EditAnywhere, Category = "Spawner", meta = (ClampMin = "1"))
+    int32 MaxAlive = 5;
+
+    UPROPERTY(EditAnywhere, Category = "Spawner", meta = (ClampMin = "0.1", Units = "s"))
+    float Interval = 2.f;
+
+    // Crates disappear on their own after this many seconds; 0 = never.
+    UPROPERTY(EditAnywhere, Category = "Spawner", meta = (ClampMin = "0", Units = "s"))
+    float CrateLifeSpan = 0.f;
+
+private:
+    UPROPERTY()
+    TArray<TObjectPtr<AActor>> Alive;
+
+    FTimerHandle SpawnTimer;
+
+    void TopUp();
+
+    UFUNCTION()
+    void HandleCrateDestroyed(AActor* DestroyedActor);
+};
+```
+</Code>
+
+<Code file="CrateSpawner.cpp" on="Source/MyGame/Private">
+```cpp
+#include "CrateSpawner.h"
+#include "Components/ArrowComponent.h"
+#include "Components/BoxComponent.h"
+#include "Kismet/KismetMathLibrary.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
+
+ACrateSpawner::ACrateSpawner()
+{
+    PrimaryActorTick.bCanEverTick = false;   // timers do the work; no Tick needed
+
+    Area = CreateDefaultSubobject<UBoxComponent>(TEXT("Area"));
+    SetRootComponent(Area);
+    Area->SetBoxExtent(FVector(200.f, 200.f, 50.f));
+    Area->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+    Facing = CreateDefaultSubobject<UArrowComponent>(TEXT("Facing"));
+    Facing->SetupAttachment(Area);
+}
+
+void ACrateSpawner::BeginPlay()
+{
+    Super::BeginPlay();
+    GetWorldTimerManager().SetTimer(SpawnTimer, this, &ACrateSpawner::TopUp, Interval, true, 0.f);
+}
+
+void ACrateSpawner::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    GetWorldTimerManager().ClearTimer(SpawnTimer);
+    Super::EndPlay(EndPlayReason);
+}
+
+void ACrateSpawner::TopUp()
+{
+    if (Alive.Num() < MaxAlive)
+    {
+        SpawnOne();
+    }
+}
+
+AActor* ACrateSpawner::SpawnOne()
+{
+    if (!CrateClass || Alive.Num() >= MaxAlive)
+    {
+        return nullptr;
+    }
+
+    const FVector Location = UKismetMathLibrary::RandomPointInBoundingBox(
+        Area->GetComponentLocation(), Area->GetScaledBoxExtent());
+    const FRotator Rotation(0.f, FMath::FRandRange(0.f, 360.f), 0.f);
+
+    FActorSpawnParameters Params;
+    Params.Owner = this;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+
+    AActor* Crate = GetWorld()->SpawnActor<AActor>(CrateClass, Location, Rotation, Params);
+    if (!Crate)
+    {
+        return nullptr;
+    }
+
+    Alive.Add(Crate);
+    Crate->OnDestroyed.AddDynamic(this, &ACrateSpawner::HandleCrateDestroyed);
+    if (CrateLifeSpan > 0.f)
+    {
+        Crate->SetLifeSpan(CrateLifeSpan);
+    }
+    return Crate;
+}
+
+void ACrateSpawner::HandleCrateDestroyed(AActor* DestroyedActor)
+{
+    Alive.Remove(DestroyedActor);
+}
+```
+</Code>
+
+Points worth reading slowly:
+
+- **No Tick.** A looping timer calls `TopUp` every `Interval` seconds. The last argument, `0.f`, makes the first call happen straight away.
+- **`OnDestroyed` is a delegate**, a list of functions to call when that crate is destroyed. `AddDynamic` adds ours. The bound function must be a `UFUNCTION()` because dynamic delegates find it through reflection; forget the macro and the binding fails at runtime. Lesson 3-7 covers delegates fully.
+- **`Alive` is a `UPROPERTY`.** That's how the garbage collector knows the spawner refers to those crates. Lesson 3-5 is about exactly this.
+- **`EndPlay` clears the timer.** The timer manager would stop it anyway when the actor goes, but clearing your own timers is a good habit for things that outlive actors.
+
+## <span class="sec-tag">Step 5</span>Try it
+
+<Steps title="Wire it up">
+
+1. Make `BP_Crate`: a Blueprint of **Actor** with a cube mesh as root, **Simulate Physics** on. Add your **Spin Up Rotator** with **Start On Begin Play** off.
+2. Place a `CrateSpawner` above the courtyard floor. In Details, set **Crate Class** to `BP_Crate`, **Max Alive** 5, **Crate Life Span** 8.
+3. Press Play. Five crates drop in turn; every 8 seconds one vanishes and another drops in.
+4. In `BP_Crate`, add **Event Hit** > **Spin Up Rotator > Start Spin**, so crates start spinning when they land.
+
+</Steps>
+
+<BP name="BP_Crate" graph="Event Graph" rows={[
+  ['ev:Event Hit|Other', 'flow:Do Once', 'fn:Start Spin|Target: Spin Up Rotator'],
+]} note="Your C++ component's <b>BlueprintCallable</b> function appears as an ordinary node. <b>Do Once</b> stops it restarting on every bounce." />
+
+## <span class="sec-tag">Step 6</span>Finding components and actors
+
+From outside, ask an actor for a component by type:
+
+<Code file="FindingExamples.cpp" on="for reading" check="skip">
+```cpp
+// on any actor pointer:
+if (USpinUpRotator* Spin = SomeActor->FindComponentByClass<USpinUpRotator>())
+{
+    Spin->StartSpin();
+}
+
+// all actors of a class in the world (slow: never every frame)
+for (TActorIterator<ACrateSpawner> It(GetWorld()); It; ++It)
+{
+    ACrateSpawner* Spawner = *It;
+}
+```
+</Code>
+
+`FindComponentByClass` returns the first match or `nullptr`. `TActorIterator` walks every actor of a type, like Blueprint's **Get All Actors Of Class**: fine in BeginPlay, too slow for Tick.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Crash in the constructor on `GetWorld()` | The CDO has no world | Move it to `BeginPlay` |
+| Component not in the **Add** menu | Missing `BlueprintSpawnableComponent` | Add `meta = (BlueprintSpawnableComponent)` to `UCLASS` |
+| Nothing spawns | `CrateClass` not set, or the spot is blocked with the default handling | Set it in Details; use `AdjustIfPossibleButAlwaysSpawn` |
+| `HandleCrateDestroyed` never runs | The function isn't a `UFUNCTION()` | Add the macro; dynamic delegates need reflection |
+| Renamed a component and a Blueprint child lost its settings | The `CreateDefaultSubobject` name changed | Keep names stable; or fix the child by hand once |
+| Values set after `SpawnActor` are ignored in BeginPlay | BeginPlay already ran | Use `SpawnActorDeferred` and `FinishSpawning` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why shouldn\'t a constructor spawn actors?', o:['It\'s slower','It also runs for the class default object, often with no world','Constructors can\'t call functions','Spawned actors can\'t tick'], a:1, w:'Constructors build the CDO at load time; gameplay belongs in BeginPlay.'},
+  {q:'In a constructor, how do you put a camera under a spring arm?', o:['Camera->AttachToComponent(Arm, …)','Camera->SetupAttachment(Arm)','SetRootComponent(Camera)','Arm->AddChild(Camera)'], a:1, w:'SetupAttachment is for constructors; AttachToComponent is for runtime.'},
+  {q:'What makes a C++ component appear in the Components panel\'s Add menu?', o:['Deriving from USceneComponent','meta = (BlueprintSpawnableComponent) on its UCLASS','Making it public','Adding it to Build.cs'], a:1, w:'That meta specifier marks it as addable from the editor.'},
+  {q:'A function bound with AddDynamic must be…', o:['static','a UFUNCTION()','const','virtual'], a:1, w:'Dynamic delegates find functions by name through reflection.'},
+  {q:'You need to set a projectile\'s speed before its BeginPlay runs. Use…', o:['SpawnActor then set it','SpawnActorDeferred, set it, FinishSpawning','The constructor','Tick'], a:1, w:'Deferred spawning pauses before BeginPlay so you can configure the actor.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A bob component
+
+Write `UBobComponent`, a scene-less actor component that moves its owner up and down around where it started, with editable height and speed.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UBobComponent : public UActorComponent
+{
+    GENERATED_BODY()
+public:
+    UBobComponent() { PrimaryComponentTick.bCanEverTick = true; }
+
+protected:
+    UPROPERTY(EditAnywhere, Category = "Bob") float Height = 25.f;
+    UPROPERTY(EditAnywhere, Category = "Bob") float CyclesPerSecond = 0.5f;
+
+    virtual void BeginPlay() override
+    {
+        Super::BeginPlay();
+        if (GetOwner()) Start = GetOwner()->GetActorLocation();
+    }
+
+    virtual void TickComponent(float Dt, ELevelTick Type, FActorComponentTickFunction* Fn) override
+    {
+        Super::TickComponent(Dt, Type, Fn);
+        Time += Dt;
+        if (GetOwner())
+            GetOwner()->SetActorLocation(Start + FVector(0, 0, Height * FMath::Sin(Time * CyclesPerSecond * 2.f * PI)));
+    }
+
+private:
+    FVector Start;
+    float Time = 0.f;
+};
+```
+
+Short functions written inside the class body are fine for small components. It fights physics, so don't add it to a simulating crate.
+</details>
+
+### 2. Spawn with a push
+
+Change `SpawnOne` so each crate is launched upward with a random sideways push, using its root primitive component.
+
+<details>
+<summary>Show a solution</summary>
+
+After the successful spawn:
+
+```cpp
+if (UPrimitiveComponent* Body = Cast<UPrimitiveComponent>(Crate->GetRootComponent()))
+{
+    if (Body->IsSimulatingPhysics())
+    {
+        const FVector Push(FMath::FRandRange(-300.f, 300.f), FMath::FRandRange(-300.f, 300.f), 600.f);
+        Body->AddImpulse(Push, NAME_None, true);   // true: ignore mass, so it's a velocity change
+    }
+}
+```
+
+The `Cast` is needed because the root is stored as a `USceneComponent`, and only primitive components have physics. Checking `IsSimulatingPhysics` avoids a warning when someone picks a crate class without physics.
+</details>
+
+### 3. Add a component at runtime
+
+Most components are added in the constructor, but sometimes a power-up adds one while playing. Add a `USpinUpRotator` to an existing actor at runtime.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+USpinUpRotator* Spin = NewObject<USpinUpRotator>(TargetActor, TEXT("PowerUpSpin"));
+Spin->RegisterComponent();              // make it live: ticking, BeginPlay
+TargetActor->AddInstanceComponent(Spin); // show it in the Details panel while debugging
+Spin->StartSpin();
+```
+
+`NewObject` creates it with the actor as its **outer** (owner); `RegisterComponent` hooks it into the world. A scene component would also need `SetupAttachment` or `AttachToComponent` before registering. When the power-up ends, `Spin->DestroyComponent()` removes it.
+</details>

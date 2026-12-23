@@ -57,6 +57,8 @@ def uht(code):
                 if 'BlueprintNativeEvent' in fm.group(1) or 'BlueprintImplementableEvent' in fm.group(1):
                     params = fm.group(4).strip()
                     extra += f' static {fm.group(2).strip()} Execute_{fm.group(3)}(const UObject* O{", " + params if params else ""});'
+                    if 'BlueprintNativeEvent' in fm.group(1):
+                        extra += f' virtual {fm.group(2).strip()} {fm.group(3)}_Implementation({params});'
         sup = f'using Super = {base}; ' if base else ''
         rep = f'public: {sup}using ThisClass = {name}; static UClass* StaticClass(); static UScriptStruct* StaticStruct();{extra} '
         rep += 'private: ' if kind == 'class' else ''

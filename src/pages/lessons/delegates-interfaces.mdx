@@ -1,0 +1,614 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Delegates, interfaces and gameplay tags"
+sheet: c
+module: c7
+meta: about 2½ hours · after lesson 3-6 · 9 C++ files · 5-question quiz · 3 exercises
+lede: "Good gameplay code keeps things from knowing too much about each other. A pressure plate shouldn't need to know it opens a door, lights a lamp and sets off an alarm. You'll learn the three tools Unreal gives C++ for this: delegates (call me when it happens), interfaces (can you do this?) and gameplay tags (what kind of thing are you?). The build is a pressure plate that broadcasts to anything listening, only counts objects tagged as heavy, and works any door or lamp you point it at."
+video: jD3tWHjIPcw
+videoNote: "A clear explanation of declaring delegates, binding functions to them and broadcasting, with the differences between the kinds. This lesson uses all of them in one small system."
+more:
+  - FBNDgwjSj_Y
+next:
+  href: lessons/subsystems-data/
+  label: "Next: subsystems, data assets and data tables"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Talking without knowing
+
+<Fig name="c7-delegates" wide caption="The plate <b>broadcasts</b> when it's pressed. Whatever bound to it gets called: a C++ door through a dynamic delegate, a C++ lamp through a native one, a Blueprint alarm through an event. The plate holds a list of functions, not a list of door and lamp types." />
+
+You met the Blueprint versions in lesson 2-3: **event dispatchers** and **Blueprint interfaces**. C++ has the same two ideas, plus tags:
+
+| Tool | Question it answers | Example |
+|---|---|---|
+| **Delegate** | "Who wants to know when this happens?" | Plate pressed, health changed, ammo changed |
+| **Interface** | "Can you do this, whatever you are?" | Anything activatable, interactable, damageable |
+| **Gameplay tag** | "What kind of thing are you, or what state are you in?" | `Weight.Heavy`, `Status.Stunned`, `Damage.Fire` |
+
+## <span class="sec-tag">Step 1</span>Four kinds of delegate
+
+A delegate is a variable that holds a function (or several) to call later. You **declare its type** with a macro, then **bind** functions to it, then **execute** or **broadcast** it.
+
+| Kind | Declared with | Listeners | Blueprint can bind? | Notes |
+|---|---|---|---|---|
+| Single | `DECLARE_DELEGATE_OneParam` | one | no | Can return a value; `ExecuteIfBound` |
+| Multicast | `DECLARE_MULTICAST_DELEGATE_OneParam` | many | no | Fastest; bind with `AddUObject`, `AddLambda` |
+| Dynamic single | `DECLARE_DYNAMIC_DELEGATE_OneParam` | one | as a parameter | Can be saved; slower |
+| Dynamic multicast | `DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam` | many | yes, with `BlueprintAssignable` | Blueprint "Bind Event" and "Assign" nodes |
+
+The suffix counts parameters (`_TwoParams`, `_ThreeParams` and so on). Dynamic ones also take each parameter's **name**, because Blueprints show it.
+
+<Code file="DelegateBasics.cpp" on="for reading" check="skip">
+```cpp
+// A native multicast: many C++ listeners.
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnScore, int32 /*Points*/);
+FOnScore OnScore;
+
+FDelegateHandle H = OnScore.AddUObject(this, &AScoreBoard::HandleScore);   // a member function
+OnScore.AddLambda([](int32 Points) { UE_LOG(LogTemp, Log, TEXT("+%d"), Points); });
+OnScore.Broadcast(100);          // calls both
+OnScore.Remove(H);               // unbind one, by its handle
+
+// A dynamic multicast: C++ and Blueprints can listen.
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnHealthChanged, float, NewHealth);
+UPROPERTY(BlueprintAssignable) FOnHealthChanged OnHealthChanged;
+OnHealthChanged.AddDynamic(this, &AHud::HandleHealth);   // HandleHealth must be a UFUNCTION()
+```
+</Code>
+
+<Callout kind="warn" title="Unbind what you bind">
+A native delegate keeps calling a bound object until it's unbound. `AddUObject` is safe if the listener is destroyed (it checks the object is still alive), but a **raw lambda that captures `this`** isn't: use `AddWeakLambda(this, ...)` or unbind in `EndPlay`. Dynamic delegates also check liveness, and `RemoveDynamic` unbinds.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Interfaces in C++
+
+A C++ interface takes two classes: a `U` class for reflection and the `I` class you implement. Functions are usually `BlueprintNativeEvent`, so both C++ and Blueprint classes can implement them.
+
+To call an interface function on an object, check it implements the interface and call the generated `Execute_` function. That works whether the implementer is C++ or a Blueprint:
+
+<Code file="InterfaceCall.cpp" on="for reading" check="skip">
+```cpp
+if (Target && Target->Implements<UActivatable>())
+{
+    IActivatable::Execute_SetActivated(Target, true, this);
+}
+```
+</Code>
+
+Don't `Cast<IActivatable>(Target)` and call the function directly: it only works for C++ implementers, and silently does nothing for a Blueprint that added the interface in its Class Settings.
+
+## <span class="sec-tag">Step 3</span>Gameplay tags
+
+A **gameplay tag** is a dotted name, like `Weight.Heavy` or `Status.Burning.Strong`, registered with the engine. Tags are **hierarchical**: an object tagged `Weight.Heavy` also *matches* `Weight`. A `FGameplayTagContainer` holds several. They replace piles of bools and string comparisons, and the Details panel shows them as a tree you pick from, so nobody mistypes them.
+
+Ways to define tags:
+
+1. **Project Settings > Project > GameplayTags > Manage Gameplay Tags**: add them in the editor; they're saved to `Config/DefaultGameplayTags.ini`.
+2. **Native tags** in C++ (step 4): defined in code, usable from code without looking them up by string.
+
+| Container check | True when |
+|---|---|
+| `HasTag(Weight)` | Any tag in the container is `Weight` or under it |
+| `HasTagExact(Weight)` | The container holds exactly `Weight` |
+| `HasAny(Other)` / `HasAll(Other)` | Any / all of `Other`'s tags match |
+| `MatchesQuery(Query)` | A designer-built query (any of, all of, none of, nested) matches |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity has one string tag per GameObject. Unreal actors have a list of `FName` tags too (lesson 2-3), but gameplay tags are the richer system: many per object, a hierarchy, queries, and no typos. Delegates are C# `event`s; interfaces are C# interfaces.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>The build: tags first
+
+Add `"GameplayTags"` to `PublicDependencyModuleNames` in `MyGame.Build.cs`. Then make these files with **Tools > New C++ Class > None** (an empty class) and replace their contents, or add them in your IDE under `Source/MyGame`.
+
+<Code file="MyGameTags.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "NativeGameplayTags.h"
+
+// Tags this game uses from C++. Defined once; show up in every tag picker.
+namespace MyGameTags
+{
+    MYGAME_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Weight_Heavy);
+    MYGAME_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Weight_Light);
+    MYGAME_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(Status_Frozen);
+}
+```
+</Code>
+
+<Code file="MyGameTags.cpp" on="Source/MyGame/Private">
+```cpp
+#include "MyGameTags.h"
+
+namespace MyGameTags
+{
+    UE_DEFINE_GAMEPLAY_TAG_COMMENT(Weight_Heavy, "Weight.Heavy", "Heavy enough to hold down a pressure plate");
+    UE_DEFINE_GAMEPLAY_TAG_COMMENT(Weight_Light, "Weight.Light", "Too light for plates");
+    UE_DEFINE_GAMEPLAY_TAG_COMMENT(Status_Frozen, "Status.Frozen", "Frozen solid: ignored by plates");
+}
+```
+</Code>
+
+Next, a tiny component so any actor, C++ or Blueprint, can carry tags:
+
+<Code file="TagsComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "GameplayTagContainer.h"
+#include "TagsComponent.generated.h"
+
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UTagsComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tags")
+    FGameplayTagContainer Tags;
+
+    // The tags of any actor, or an empty container if it has no tags component.
+    static FGameplayTagContainer TagsOf(const AActor* Actor)
+    {
+        const UTagsComponent* C = Actor ? Actor->FindComponentByClass<UTagsComponent>() : nullptr;
+        return C ? C->Tags : FGameplayTagContainer();
+    }
+};
+```
+</Code>
+
+## <span class="sec-tag">Step 5</span>The interface
+
+<Code file="Activatable.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "UObject/Interface.h"
+#include "Activatable.generated.h"
+
+UINTERFACE(MinimalAPI, Blueprintable)
+class UActivatable : public UInterface
+{
+    GENERATED_BODY()
+};
+
+// Anything a switch, plate or lever can turn on and off.
+class MYGAME_API IActivatable
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Activatable")
+    void SetActivated(bool bActive, AActor* Instigator);
+};
+```
+</Code>
+
+## <span class="sec-tag">Step 6</span>The pressure plate
+
+It does three things when its state changes: broadcasts a dynamic delegate (for Blueprints and C++), broadcasts a native one (for fast C++ listeners), and calls `SetActivated` on every target that implements the interface.
+
+<Code file="PressurePlate.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "GameplayTagContainer.h"
+#include "PressurePlate.generated.h"
+
+class UBoxComponent;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnPlateChanged, bool, bPressed, AActor*, PressedBy);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnPlateChangedNative, bool /*bPressed*/, AActor* /*PressedBy*/);
+
+UCLASS()
+class MYGAME_API APressurePlate : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    APressurePlate();
+
+    // Blueprints: "Bind Event to On Plate Changed", or the + next to it in Details.
+    UPROPERTY(BlueprintAssignable, Category = "Plate")
+    FOnPlateChanged OnPlateChanged;
+
+    // C++ listeners that don't need Blueprint support.
+    FOnPlateChangedNative OnPlateChangedNative;
+
+    UFUNCTION(BlueprintPure, Category = "Plate")
+    bool IsPressed() const { return bPressed; }
+
+protected:
+    virtual void NotifyActorBeginOverlap(AActor* Other) override;
+    virtual void NotifyActorEndOverlap(AActor* Other) override;
+
+    UPROPERTY(VisibleAnywhere, Category = "Plate")
+    TObjectPtr<UBoxComponent> Trigger;
+
+    UPROPERTY(VisibleAnywhere, Category = "Plate")
+    TObjectPtr<UStaticMeshComponent> Pad;
+
+    // Which actors count. Built in Details, e.g. "Any of Weight.Heavy" and "None of Status.Frozen".
+    UPROPERTY(EditAnywhere, Category = "Plate")
+    FGameplayTagQuery CountsIf;
+
+    // Things to turn on and off directly. Each must implement Activatable.
+    UPROPERTY(EditInstanceOnly, Category = "Plate")
+    TArray<TObjectPtr<AActor>> Targets;
+
+private:
+    bool bPressed = false;
+    void Recheck(AActor* Cause);
+    bool Counts(const AActor* Actor) const;
+};
+```
+</Code>
+
+<Code file="PressurePlate.cpp" on="Source/MyGame/Private">
+```cpp
+#include "PressurePlate.h"
+#include "Activatable.h"
+#include "TagsComponent.h"
+#include "MyGameTags.h"
+#include "Components/BoxComponent.h"
+#include "Components/StaticMeshComponent.h"
+
+APressurePlate::APressurePlate()
+{
+    PrimaryActorTick.bCanEverTick = false;
+
+    Pad = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Pad"));
+    SetRootComponent(Pad);
+
+    Trigger = CreateDefaultSubobject<UBoxComponent>(TEXT("Trigger"));
+    Trigger->SetupAttachment(Pad);
+    Trigger->SetBoxExtent(FVector(60.f, 60.f, 30.f));
+    Trigger->SetRelativeLocation(FVector(0.f, 0.f, 30.f));
+    Trigger->SetCollisionProfileName(TEXT("OverlapAllDynamic"));
+
+    // Default rule: heavy things count, frozen things don't.
+    FGameplayTagContainer Heavy(MyGameTags::Weight_Heavy);
+    CountsIf = FGameplayTagQuery::MakeQuery_MatchAnyTags(Heavy);
+}
+
+bool APressurePlate::Counts(const AActor* Actor) const
+{
+    const FGameplayTagContainer Tags = UTagsComponent::TagsOf(Actor);
+    if (Tags.HasTag(MyGameTags::Status_Frozen))
+    {
+        return false;
+    }
+    return CountsIf.IsEmpty() || Tags.MatchesQuery(CountsIf);
+}
+
+void APressurePlate::NotifyActorBeginOverlap(AActor* Other)
+{
+    Super::NotifyActorBeginOverlap(Other);
+    Recheck(Other);
+}
+
+void APressurePlate::NotifyActorEndOverlap(AActor* Other)
+{
+    Super::NotifyActorEndOverlap(Other);
+    Recheck(Other);
+}
+
+void APressurePlate::Recheck(AActor* Cause)
+{
+    TArray<AActor*> Overlapping;
+    GetOverlappingActors(Overlapping);
+
+    bool bNow = false;
+    for (const AActor* A : Overlapping)
+    {
+        if (Counts(A))
+        {
+            bNow = true;
+            break;
+        }
+    }
+    if (bNow == bPressed)
+    {
+        return;                     // nothing changed: tell nobody
+    }
+    bPressed = bNow;
+
+    // 1. Everyone who asked to be told.
+    OnPlateChanged.Broadcast(bPressed, Cause);
+    OnPlateChangedNative.Broadcast(bPressed, Cause);
+
+    // 2. Everything we were pointed at, if it can be activated.
+    for (AActor* Target : Targets)
+    {
+        if (IsValid(Target) && Target->Implements<UActivatable>())
+        {
+            IActivatable::Execute_SetActivated(Target, bPressed, this);
+        }
+    }
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 7</span>Two listeners in C++
+
+A **door** that implements the interface, and a **lamp** that binds to the native delegate.
+
+<Code file="SlidingDoor.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Activatable.h"
+#include "SlidingDoor.generated.h"
+
+UCLASS()
+class MYGAME_API ASlidingDoor : public AActor, public IActivatable
+{
+    GENERATED_BODY()
+
+public:
+    ASlidingDoor();
+    virtual void Tick(float DeltaSeconds) override;
+
+    // IActivatable
+    virtual void SetActivated_Implementation(bool bActive, AActor* Instigator) override;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere, Category = "Door")
+    TObjectPtr<UStaticMeshComponent> Panel;
+
+    UPROPERTY(EditAnywhere, Category = "Door", meta = (MakeEditWidget = "true"))
+    FVector OpenOffset = FVector(0.f, 0.f, 300.f);
+
+    UPROPERTY(EditAnywhere, Category = "Door", meta = (Units = "cm/s"))
+    float Speed = 250.f;
+
+private:
+    FVector ClosedLocation;
+    bool bOpen = false;
+};
+```
+</Code>
+
+<Code file="SignalLamp.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "SignalLamp.generated.h"
+
+class APressurePlate;
+class UPointLightComponent;
+
+UCLASS()
+class MYGAME_API ASignalLamp : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ASignalLamp();
+
+protected:
+    virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
+    UPROPERTY(VisibleAnywhere, Category = "Lamp")
+    TObjectPtr<UPointLightComponent> Light;
+
+    // The plate to watch, picked in the level with the eyedropper.
+    UPROPERTY(EditInstanceOnly, Category = "Lamp")
+    TObjectPtr<APressurePlate> Plate;
+
+private:
+    FDelegateHandle PlateHandle;
+    void HandlePlate(bool bPressed, AActor* By);
+};
+```
+</Code>
+
+<Code file="DoorAndLamp.cpp" on="Source/MyGame/Private (or split into SlidingDoor.cpp and SignalLamp.cpp)">
+```cpp
+#include "SlidingDoor.h"
+#include "SignalLamp.h"
+#include "PressurePlate.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/PointLightComponent.h"
+
+// ---------- ASlidingDoor ----------
+
+ASlidingDoor::ASlidingDoor()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    Panel = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Panel"));
+    SetRootComponent(Panel);
+}
+
+void ASlidingDoor::BeginPlay()
+{
+    Super::BeginPlay();
+    ClosedLocation = GetActorLocation();   // where it was placed is "closed"
+}
+
+void ASlidingDoor::SetActivated_Implementation(bool bActive, AActor* Instigator)
+{
+    bOpen = bActive;
+}
+
+void ASlidingDoor::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    const FVector Goal = bOpen ? ClosedLocation + GetActorRotation().RotateVector(OpenOffset) : ClosedLocation;
+    SetActorLocation(FMath::VInterpConstantTo(GetActorLocation(), Goal, DeltaSeconds, Speed));
+}
+
+// ---------- ASignalLamp ----------
+
+ASignalLamp::ASignalLamp()
+{
+    Light = CreateDefaultSubobject<UPointLightComponent>(TEXT("Light"));
+    SetRootComponent(Light);
+    Light->SetIntensity(0.f);
+}
+
+void ASignalLamp::BeginPlay()
+{
+    Super::BeginPlay();
+    if (Plate)
+    {
+        PlateHandle = Plate->OnPlateChangedNative.AddUObject(this, &ASignalLamp::HandlePlate);
+    }
+}
+
+void ASignalLamp::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (IsValid(Plate))
+    {
+        Plate->OnPlateChangedNative.Remove(PlateHandle);
+    }
+    Super::EndPlay(Reason);
+}
+
+void ASignalLamp::HandlePlate(bool bPressed, AActor* By)
+{
+    Light->SetIntensity(bPressed ? 5000.f : 0.f);
+    Light->SetLightColor(bPressed ? FLinearColor::Green : FLinearColor::Red);
+}
+```
+</Code>
+
+The plate never includes `SignalLamp.h` and doesn't know lamps exist. The lamp knows about the plate, which is the right way round: listeners depend on the thing they listen to, not the other way.
+
+<Callout kind="tip" title="MakeEditWidget">
+`meta = (MakeEditWidget = "true")` on an `FVector` draws a diamond handle in the viewport you can drag to set it, relative to the actor. It makes `OpenOffset` easy to set by eye.
+</Callout>
+
+## <span class="sec-tag">Step 8</span>Wire up the level
+
+<Steps title="Build the room">
+
+1. Build with the editor closed. Place a `PressurePlate`, give **Pad** a flat cylinder.
+2. Place a `SlidingDoor` with a wall-shaped cube. On the plate, add it to **Targets** with the eyedropper.
+3. Place a `SignalLamp` near the door; set its **Plate** to the plate.
+4. Make two physics cubes: add a **Tags Component** to each. Give one `Weight.Heavy`, the other `Weight.Light`. The native tags appear in the picker without being added in Project Settings.
+5. Play and push each cube onto the plate. Only the heavy one opens the door and turns the lamp green.
+6. On the plate, open **Counts If** and change the query to **Any Tags Match: Weight** (the parent tag). Now both cubes count.
+
+</Steps>
+
+And a Blueprint listener, with no C++ at all:
+
+<BP name="BP_Alarm" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Bind Event to On Plate Changed|Target: Plate|Event: OnPlate'],
+  ['ev:Custom Event OnPlate|B Pressed|Pressed By', 'flow:Branch|Condition: B Pressed', 'fn:Play Sound at Location|S_Alarm'],
+]} note="<b>BlueprintAssignable</b> makes the dynamic delegate bindable from Blueprints. <b>Plate</b> is an instance-editable variable of type Pressure Plate." />
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| `AddDynamic` compiles but the function is never called | Bound function isn't a `UFUNCTION()` | Add the macro |
+| Crash in a lambda after a level change | Lambda captured `this` of a destroyed object | `AddWeakLambda(this, …)` or unbind in `EndPlay` |
+| Interface call does nothing on a Blueprint | Used `Cast<IActivatable>` | Use `Implements<UActivatable>()` and `Execute_SetActivated` |
+| Linker errors about `NativeGameplayTags` or `FGameplayTag` | Module missing | Add `"GameplayTags"` to `Build.cs` |
+| Tag picker is empty | Tags not defined, or defined in a module that isn't loaded | Define them natively or in Project Settings |
+| Plate flickers on and off | A cube bounces in and out | Recheck only on changes (as here), or add a short delay before releasing |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which delegate can a Blueprint bind to with "Bind Event"?', o:['DECLARE_DELEGATE','DECLARE_MULTICAST_DELEGATE','A dynamic multicast delegate marked BlueprintAssignable','Any delegate'], a:2, w:'Only dynamic multicast delegates exposed with BlueprintAssignable.'},
+  {q:'How should C++ call an interface function so Blueprint implementers work too?', o:['Cast<IActivatable>(A)->SetActivated(…)','IActivatable::Execute_SetActivated(A, …) after Implements<UActivatable>()','A->SetActivated(…)','SetActivated_Implementation(…)'], a:1, w:'Execute_ goes through reflection and finds Blueprint implementations.'},
+  {q:'An actor has the tag Weight.Heavy. Which is true?', o:['HasTagExact(Weight) is true','HasTag(Weight) is true','Neither','Both'], a:1, w:'HasTag matches parents; HasTagExact doesn\'t.'},
+  {q:'Who should know about whom?', o:['The plate should include the lamp\'s header','The lamp should know the plate; the plate knows only its delegate\'s listeners as functions','They should both know each other','Neither can know anything'], a:1, w:'Listeners depend on the broadcaster; the broadcaster stays independent.'},
+  {q:'Why store the FDelegateHandle from AddUObject?', o:['To broadcast faster','To remove exactly that binding later','It\'s required to compile','To save it in a save game'], a:1, w:'Remove(Handle) unbinds one specific listener.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Freeze ray
+
+Write a `BlueprintCallable` function on `UTagsComponent` that adds `Status.Frozen` for some seconds, then removes it. What must the plate do so a frozen cube already on it stops counting?
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+UFUNCTION(BlueprintCallable, Category = "Tags")
+void FreezeFor(float Seconds)
+{
+    Tags.AddTag(MyGameTags::Status_Frozen);
+    OnTagsChanged.Broadcast();
+    FTimerHandle H;
+    GetWorld()->GetTimerManager().SetTimer(H, FTimerDelegate::CreateWeakLambda(this, [this]()
+    {
+        Tags.RemoveTag(MyGameTags::Status_Frozen);
+        OnTagsChanged.Broadcast();
+    }), Seconds, false);
+}
+
+// and on the component:
+DECLARE_MULTICAST_DELEGATE(FOnTagsChanged);
+FOnTagsChanged OnTagsChanged;
+```
+
+The plate only rechecks on overlap events, so a cube that freezes while sitting on it isn't noticed. The plate should bind to `OnTagsChanged` of each actor that starts overlapping (and remove the binding when it leaves), and call `Recheck` from it. That's the same pattern again: the component announces, the plate listens. `CreateWeakLambda` stops the timer calling into a destroyed component.
+</details>
+
+### 2. An interface for weights
+
+Instead of a tags component, a crate could *answer* how heavy it is. Sketch an interface `IHasWeight` with a `GetWeightKg` function, and change `Counts` to require at least 20 kg.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+UINTERFACE(MinimalAPI, Blueprintable)
+class UHasWeight : public UInterface { GENERATED_BODY() };
+
+class MYGAME_API IHasWeight
+{
+    GENERATED_BODY()
+public:
+    UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Weight")
+    float GetWeightKg() const;
+};
+
+// in APressurePlate::Counts
+if (Actor && Actor->Implements<UHasWeight>())
+{
+    return IHasWeight::Execute_GetWeightKg(Actor) >= MinWeightKg;
+}
+```
+
+A physics crate could implement it with `Mesh->GetMass()`; a Blueprint statue could return a fixed number. Tags are better for *categories*; an interface is better when the answer is computed. Many games use both.
+</details>
+
+### 3. Pick the tool
+
+For each, delegate, interface or tag? (a) The HUD updates when health changes. (b) The player presses E on whatever they're looking at. (c) Fire damage should hurt everything except things marked fire-immune. (d) Ten objects want to know when the round ends.
+
+<details>
+<summary>Show a solution</summary>
+
+- (a) **Delegate**: the health component broadcasts `OnHealthChanged`, the HUD binds. Health doesn't know HUDs exist.
+- (b) **Interface**: `IInteractable::Execute_Interact(LookedAt, Player)` on whatever the trace hit, if it implements it. Sheet 4's interaction lesson does this.
+- (c) **Tag**: `Immunity.Fire` on the immune things; damage code checks `HasTag`. Tags combine well (immune to fire *and* frozen).
+- (d) **Delegate** on the game mode or game state, `OnRoundEnded`, multicast.
+</details>

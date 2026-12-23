@@ -1,0 +1,444 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Unreal's own types: strings, containers and logging"
+sheet: c
+module: c4
+meta: about 2 hours · after lesson 3-3 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "Unreal doesn't use std::string or std::vector in gameplay code. It has its own types, built for its reflection, its memory rules and its translations. You'll learn the three string types and when each is right, TArray, TMap and TSet with the algorithms that go with them, and how to log, print on screen and assert. The build is a loot table that rolls weighted drops and reports exactly what fell out."
+video: I-f0SWPsJ6E
+videoNote: "A focused tutorial on TCHAR, FString, FName and FText, with conversions between them. This lesson covers the same ground, then moves on to containers, logging and checks."
+next:
+  href: lessons/garbage-collection/
+  label: "Next: memory and the garbage collector"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Three strings, three containers
+
+<Fig name="c4-types" wide caption="Top: <b>FName</b> for identifiers, <b>FString</b> for text you work on, <b>FText</b> for anything a player reads. Bottom: <b>TArray</b> keeps order, <b>TMap</b> looks up by key, <b>TSet</b> answers &quot;have I seen this?&quot;. The note shows the one conversion you'll type most: <code>*</code> before an FString for logging." />
+
+Why not the standard library? The engine's types are understood by **reflection** (you can't make a `UPROPERTY` of `std::vector`), work with Unreal's memory allocators and serialisation, and behave the same on every console and phone Unreal ships to. You can still use the standard library inside a function; at any boundary the engine sees, use Unreal's types.
+
+## <span class="sec-tag">Step 1</span>Strings
+
+All three hold characters as `TCHAR`, a wide character on most platforms. String literals are wrapped in `TEXT("...")` so they have the right width.
+
+| Type | What it's for | Notes |
+|---|---|---|
+| `FName` | Names that identify things: item IDs, socket and bone names, row names, tags | Stored once in a global table, compared as fast as an integer, **case-insensitive**, can't be edited |
+| `FString` | Text you build or process: paths, debug output, parsing | Mutable, like `std::string`; most string functions live here |
+| `FText` | Anything a player sees | Translatable; formats numbers and dates for the player's language; slow to compare and not for logic |
+
+<Code file="Strings.cpp" on="for reading" check="skip">
+```cpp
+FName ItemId(TEXT("Sword_Iron"));
+FString Debug = FString::Printf(TEXT("%s x%d"), *ItemId.ToString(), 3);   // "Sword_Iron x3"
+Debug.Append(TEXT(" (rare)"));
+bool bIsSword = Debug.StartsWith(TEXT("Sword"));
+TArray<FString> Parts;
+Debug.ParseIntoArray(Parts, TEXT(" "));
+
+// Player-facing: a localisable pattern with named arguments.
+FText Msg = FText::Format(NSLOCTEXT("Loot", "Picked", "You picked up {Count} {Item}"),
+                          FFormatNamedArguments{ {TEXT("Count"), FText::AsNumber(3)},
+                                                 {TEXT("Item"), NSLOCTEXT("Items", "Sword", "Iron Sword")} });
+```
+</Code>
+
+The `*` in `*ItemId.ToString()` gives a `const TCHAR*`, which is what `%s` in `Printf` and `UE_LOG` expects. Forget it and you get a compile error (or worse, garbage). `%d` takes an `int32`, `%f` a `float` or `double`, `%s` a `TCHAR*`.
+
+<Callout kind="warn" title="FText is not for logic">
+Never compare `FText` to decide something (`if (Name.ToString() == "Sword")`): in French the text is "Épée". Compare `FName`s or enums, and only *show* `FText`. Write player text with `NSLOCTEXT` or `LOCTEXT`, or in a data table or string table, so the localisation tools can find it.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>TArray
+
+The workhorse: a resizable array, like `std::vector`.
+
+<Code file="Arrays.cpp" on="for reading" check="skip">
+```cpp
+TArray<int32> Scores = { 40, 10, 30 };
+Scores.Add(20);                       // append
+Scores.AddUnique(10);                 // only if not already there
+Scores.Insert(5, 0);                  // insert at index 0
+int32 First = Scores[0];              // bounds-checked in development builds
+Scores.RemoveAt(1);                   // by index
+Scores.Remove(30);                    // every element equal to 30
+Scores.Sort();                        // ascending
+Scores.Sort([](int32 A, int32 B) { return A > B; });   // descending
+const int32* Big = Scores.FindByPredicate([](int32 S) { return S > 25; });
+for (int32 S : Scores) { /* ... */ }  // range-for works
+Scores.Reserve(100);                  // pre-allocate when you know the size
+```
+</Code>
+
+<Callout kind="tip" title="Removing while looping">
+Removing elements inside a range-for breaks the loop. Loop backwards by index (`for (int32 i = A.Num() - 1; i >= 0; --i)`), or use `RemoveAll(predicate)`, which does it in one pass. `RemoveAtSwap` is faster than `RemoveAt` when order doesn't matter: it fills the hole with the last element.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>TMap and TSet
+
+<Code file="MapsAndSets.cpp" on="for reading" check="skip">
+```cpp
+TMap<FName, int32> Inventory;
+Inventory.Add(TEXT("Gem"), 2);
+Inventory.FindOrAdd(TEXT("Gem")) += 1;      // 3; adds 0 first if missing
+if (int32* Count = Inventory.Find(TEXT("Key")))   // pointer, null if missing
+{
+    *Count -= 1;
+}
+for (const TPair<FName, int32>& Pair : Inventory) { /* Pair.Key, Pair.Value */ }
+Inventory.Remove(TEXT("Gem"));
+
+TSet<FName> Discovered;
+bool bAlreadyHad = false;
+Discovered.Add(TEXT("Gem"), &bAlreadyHad);
+if (Discovered.Contains(TEXT("Key"))) { /* ... */ }
+```
+</Code>
+
+`Find` returns a **pointer**: null means "not there", which avoids looking the key up twice. `operator[]` on a `TMap` asserts if the key is missing, so prefer `Find` or `FindOrAdd`. A map's order isn't guaranteed; sort the keys if you print them.
+
+Unreal also has algorithms in `Algo::` (`#include "Algo/..."`), such as `Algo::Sort`, `Algo::CountIf`, `Algo::Accumulate` and `Algo::Reverse`.
+
+<Callout kind="unity" title="Coming from Unity?">
+`TArray` is `List<T>`, `TMap` is `Dictionary<K,V>` (and `Find` is `TryGetValue`), `TSet` is `HashSet<T>`. `FName` has no direct C# twin; the closest is an interned string. `FText` is what Unity's Localization package's `LocalizedString` gives you.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>Logging, on-screen messages and checks
+
+**UE_LOG** writes to the **Output Log** (Window > Output Log) and the log file in `Saved/Logs`. Give each system its own **log category** so you can filter and mute it:
+
+| Verbosity | Shown | Use for |
+|---|---|---|
+| `Error` | red, always | Something is wrong |
+| `Warning` | yellow, always | Suspicious, but the game goes on |
+| `Display` | always, also in shipping consoles | Important milestones |
+| `Log` | by default | Normal tracing |
+| `Verbose`, `VeryVerbose` | only when turned on | Detail you rarely need |
+
+In the editor console, `log LogLoot Verbose` turns on a category's verbose lines; `log LogLoot off` mutes it.
+
+For **on-screen** messages during development, `GEngine->AddOnScreenDebugMessage(Key, Seconds, Color, Text)` prints in the top-left of the viewport, like Blueprint's Print String. A key of `-1` adds a new line each time; any other key replaces the earlier message with that key.
+
+**Checks** catch mistakes early:
+
+| Macro | If false | Use when |
+|---|---|---|
+| `check(X)` | Stops the program (in development builds) | It can only be false through a programming bug |
+| `checkf(X, TEXT("..."), ...)` | Same, with a message | Same, with context |
+| `ensure(X)` | Logs a call stack once, carries on, returns `X` | Should never happen, but the game can survive it |
+| `ensureMsgf(X, ...)` | Same, with a message | |
+
+`check` is removed from shipping builds, so never put code with side effects inside it.
+
+## <span class="sec-tag">Step 5</span>Build the loot table
+
+A component that holds weighted entries, rolls them, and reports the result. Add a C++ **Actor Component** named `LootTable`.
+
+<Code file="LootTable.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "LootTable.generated.h"
+
+DECLARE_LOG_CATEGORY_EXTERN(LogLoot, Log, All);
+
+USTRUCT(BlueprintType)
+struct FLootEntry
+{
+    GENERATED_BODY()
+
+    // Identifier used by code and save files. Never shown to players.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FName ItemId;
+
+    // What the player reads.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FText DisplayName;
+
+    // Relative chance: weight 30 is three times as likely as weight 10.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0"))
+    int32 Weight = 10;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "1"))
+    int32 MinCount = 1;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "1"))
+    int32 MaxCount = 1;
+};
+
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API ULootTable : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    // Roll the table NumRolls times. Returns item id → total count.
+    UFUNCTION(BlueprintCallable, Category = "Loot")
+    TMap<FName, int32> Roll(int32 NumRolls = 1);
+
+    // Every item that has ever dropped from this table, this session.
+    UFUNCTION(BlueprintPure, Category = "Loot")
+    TArray<FName> GetDiscovered() const { return Discovered.Array(); }
+
+    // A player-facing line, e.g. "You found 2 × Iron Sword".
+    UFUNCTION(BlueprintPure, Category = "Loot")
+    FText DescribeDrop(FName ItemId, int32 Count) const;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditAnywhere, Category = "Loot")
+    TArray<FLootEntry> Entries;
+
+    // Fixed seed for repeatable tests; 0 = random each play.
+    UPROPERTY(EditAnywhere, Category = "Loot")
+    int32 Seed = 0;
+
+private:
+    FRandomStream Random;
+    TSet<FName> Discovered;
+    TMap<FName, int32> IndexById;   // ItemId → index in Entries, built once
+
+    const FLootEntry* PickOne();
+    int32 TotalWeight() const;
+};
+```
+</Code>
+
+<Code file="LootTable.cpp" on="Source/MyGame/Private">
+```cpp
+#include "LootTable.h"
+#include "Engine/Engine.h"
+
+DEFINE_LOG_CATEGORY(LogLoot);
+
+void ULootTable::BeginPlay()
+{
+    Super::BeginPlay();
+
+    Random.Initialize(Seed != 0 ? Seed : FMath::Rand());
+
+    IndexById.Empty();
+    for (int32 i = 0; i < Entries.Num(); ++i)
+    {
+        const FLootEntry& E = Entries[i];
+        if (!ensureMsgf(!E.ItemId.IsNone(), TEXT("Loot entry %d on %s has no ItemId"), i, *GetOwner()->GetName()))
+        {
+            continue;
+        }
+        if (IndexById.Contains(E.ItemId))
+        {
+            UE_LOG(LogLoot, Warning, TEXT("Duplicate ItemId %s; later entry ignored"), *E.ItemId.ToString());
+            continue;
+        }
+        IndexById.Add(E.ItemId, i);
+    }
+    UE_LOG(LogLoot, Log, TEXT("%s: loot table ready, %d entries, total weight %d"),
+           *GetOwner()->GetName(), IndexById.Num(), TotalWeight());
+}
+
+int32 ULootTable::TotalWeight() const
+{
+    int32 Sum = 0;
+    for (const FLootEntry& E : Entries)
+    {
+        Sum += E.Weight;
+    }
+    return Sum;
+}
+
+const FLootEntry* ULootTable::PickOne()
+{
+    const int32 Total = TotalWeight();
+    if (Total <= 0)
+    {
+        return nullptr;
+    }
+
+    // Pick a number in [0, Total) and walk the entries until we pass it.
+    int32 Ticket = Random.RandRange(0, Total - 1);
+    for (const FLootEntry& E : Entries)
+    {
+        if (Ticket < E.Weight)
+        {
+            return &E;
+        }
+        Ticket -= E.Weight;
+    }
+    return nullptr;   // not reached when weights add up
+}
+
+TMap<FName, int32> ULootTable::Roll(int32 NumRolls)
+{
+    TMap<FName, int32> Result;
+    for (int32 r = 0; r < NumRolls; ++r)
+    {
+        if (const FLootEntry* E = PickOne())
+        {
+            Result.FindOrAdd(E->ItemId) += Random.RandRange(E->MinCount, FMath::Max(E->MinCount, E->MaxCount));
+        }
+    }
+
+    // Sort ids so the log reads the same way every time.
+    TArray<FName> Ids;
+    Result.GetKeys(Ids);
+    Ids.Sort([](const FName& A, const FName& B) { return A.LexicalLess(B); });
+
+    for (const FName& Id : Ids)
+    {
+        bool bAlreadyHad = false;
+        Discovered.Add(Id, &bAlreadyHad);
+
+        const int32 Count = Result[Id];
+        UE_LOG(LogLoot, Log, TEXT("Dropped %s x%d%s"), *Id.ToString(), Count, bAlreadyHad ? TEXT("") : TEXT(" (new!)"));
+
+        if (GEngine)
+        {
+            GEngine->AddOnScreenDebugMessage(-1, 4.f, bAlreadyHad ? FColor::White : FColor::Yellow,
+                                             DescribeDrop(Id, Count).ToString());
+        }
+    }
+    return Result;
+}
+
+FText ULootTable::DescribeDrop(FName ItemId, int32 Count) const
+{
+    const int32* Index = IndexById.Find(ItemId);
+    const FText Name = Index ? Entries[*Index].DisplayName : FText::FromName(ItemId);
+    return FText::Format(NSLOCTEXT("Loot", "Found", "You found {0} × {1}"), FText::AsNumber(Count), Name);
+}
+```
+</Code>
+
+The choices, one by one:
+
+- **`ItemId` is an `FName`, `DisplayName` an `FText`.** Code and saves use the id; the screen uses the text. Rename "Iron Sword" to "Rusty Sword" and nothing breaks.
+- **`IndexById` is a `TMap`** built once in BeginPlay, so `DescribeDrop` doesn't search the array every time.
+- **`Discovered` is a `TSet`**: `Add` tells us, through `bAlreadyHad`, whether the item is new.
+- **`FRandomStream`** with a seed gives the same rolls each play when testing, and different ones when the seed is 0.
+- **`ensureMsgf`** catches an entry with no id: it logs once with a call stack and the loop skips that entry, so a designer's typo doesn't crash the game.
+- **`Ids.Sort`** makes the log order stable; a `TMap` doesn't promise any order.
+
+## <span class="sec-tag">Step 6</span>Try it
+
+<Steps title="Roll some loot">
+
+1. Build with the editor closed, then add **Loot Table** to `BP_Crate` from lesson 3-3.
+2. In its **Entries**, add four: `Coin` (Weight 60, 5 to 20), `Gem` (25, 1 to 2), `Sword_Iron` (10, 1), `Crown` (1, 1). Give each a **Display Name**.
+3. In `BP_Crate`, on **Event Destroyed**, call **Roll** with 3.
+4. Open **Window > Output Log**, type `LogLoot` in its filter box, and Play. Destroy crates (or let them expire) and watch the drops.
+5. Set **Seed** to 42 and play twice: the drops are identical. That's how you'd test "does the crown ever drop?" reliably.
+
+</Steps>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Compile error on `UE_LOG(..., TEXT("%s"), Name)` | Passed an `FString` or `FName`, not `TCHAR*` | `*Name` for FString; `*Name.ToString()` for FName |
+| Log shows Chinese-looking characters | `%s` given a narrow `char*` | Wrap literals in `TEXT()` |
+| `LogLoot` unresolved at link | Declared with `_EXTERN` but never defined | `DEFINE_LOG_CATEGORY(LogLoot);` in exactly one `.cpp` |
+| Crash: "Array index out of bounds" | `[i]` past `Num() - 1` | Check `IsValidIndex(i)` first |
+| Crash on `Map[Key]` | Key missing | Use `Find` or `FindOrAdd` |
+| Two items with different case are treated as one | `FName` is case-insensitive | Expected; ids should differ by more than case |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which type for the name of a socket on a mesh?', o:['FString','FText','FName','std::string'], a:2, w:'Socket, bone, row and tag names are FNames: identifiers, compared fast.'},
+  {q:'Which type for an item name shown in the inventory?', o:['FName','FText','FString','TCHAR*'], a:1, w:'Anything the player reads should be FText so it can be translated.'},
+  {q:'What does Map.Find(Key) return when the key is missing?', o:['0','A default value','nullptr','It asserts'], a:2, w:'Find returns a pointer to the value, or null.'},
+  {q:'Something should never be null, but the game can carry on if it is. Use…', o:['check','ensure','UE_LOG Fatal','nothing'], a:1, w:'ensure reports the problem once and returns the result so you can skip safely.'},
+  {q:'Why the * in UE_LOG(LogLoot, Log, TEXT("%s"), *Name)?', o:['It dereferences a pointer to a UObject','It turns an FString into the TCHAR* that %s expects','It makes the text bold','It\'s required for every argument'], a:1, w:'FString\'s operator* returns its character buffer.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Guaranteed drop
+
+Add a `bAlwaysDrops` flag to `FLootEntry`. Entries with it are added once to every `Roll` result, on top of the random rolls.
+
+<details>
+<summary>Show a solution</summary>
+
+Add to the struct:
+
+```cpp
+UPROPERTY(EditAnywhere, BlueprintReadOnly)
+bool bAlwaysDrops = false;
+```
+
+and at the start of `Roll`, before the random loop:
+
+```cpp
+for (const FLootEntry& E : Entries)
+{
+    if (E.bAlwaysDrops)
+    {
+        Result.FindOrAdd(E.ItemId) += E.MinCount;
+    }
+}
+```
+
+`FindOrAdd` means it doesn't matter whether the random rolls later add more of the same item. You might also set its `Weight` to 0 so it isn't rolled twice; `PickOne` already skips weight-0 entries because `Ticket < 0` is never true.
+</details>
+
+### 2. A drop report
+
+Write a function that returns one `FString` summarising a roll, like `"Coin x14, Gem x1"`, sorted by count, highest first.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+FString DescribeForLog(const TMap<FName, int32>& Drops)
+{
+    TArray<TPair<FName, int32>> Pairs;
+    for (const TPair<FName, int32>& P : Drops) Pairs.Add(P);
+
+    Pairs.Sort([](const TPair<FName, int32>& A, const TPair<FName, int32>& B) { return A.Value > B.Value; });
+
+    TArray<FString> Parts;
+    for (const TPair<FName, int32>& P : Pairs)
+    {
+        Parts.Add(FString::Printf(TEXT("%s x%d"), *P.Key.ToString(), P.Value));
+    }
+    return FString::Join(Parts, TEXT(", "));
+}
+```
+
+Copying the map into an array of pairs is the usual way to sort by value. The result is an `FString` because it's for the log; a version for players would build `FText` from the display names.
+</details>
+
+### 3. Test the odds
+
+How would you check that the crown (weight 1 of 96) really drops about 1% of the time, without playing for an hour?
+
+<details>
+<summary>Show a solution</summary>
+
+Roll many times in code and count. A `CallInEditor` function on the component works well:
+
+```cpp
+UFUNCTION(CallInEditor, Category = "Loot")
+void SimulateTenThousand()
+{
+    Random.Initialize(Seed != 0 ? Seed : 1234);
+    TMap<FName, int32> Hits;
+    for (int32 i = 0; i < 10000; ++i)
+        if (const FLootEntry* E = PickOne()) Hits.FindOrAdd(E->ItemId)++;
+    for (const TPair<FName, int32>& P : Hits)
+        UE_LOG(LogLoot, Display, TEXT("%s: %.2f%%"), *P.Key.ToString(), P.Value / 100.0);
+}
+```
+
+Press the button on a selected crate's component, and the Output Log shows each item's share. With 10,000 rolls the crown should land close to 1.04%; a big difference means the weights or `PickOne` are wrong. Lesson 10-4 turns checks like this into automated tests.
+</details>

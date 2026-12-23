@@ -1,0 +1,556 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Memory: the garbage collector and pointers"
+sheet: c
+module: c5
+meta: about 2 hours · after lesson 3-4 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "In plain C++ you free what you allocate. In Unreal, objects that derive from UObject are freed for you by a garbage collector, and that changes how you hold pointers to them. You'll learn how the collector decides what's alive, why a missing UPROPERTY causes the crashes Unreal is known for, and which pointer type to reach for: TObjectPtr, TWeakObjectPtr, the soft pointers, or TSharedPtr and TUniquePtr for everything that isn't a UObject. The build is a projectile pool that reuses its bullets and never touches a dead one."
+video: BV7Umaoe7c0
+videoNote: "A tour of Unreal's pointer types: garbage-collected object pointers, smart pointers for plain C++ objects, class pointers and soft pointers. Watch it with this lesson; the pool you build here uses most of them."
+more:
+  - 6GC7KqSxX8w
+next:
+  href: lessons/cpp-and-blueprints/
+  label: "Next: C++ and Blueprints together"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Alive means reachable
+
+<Fig name="c5-gc" wide caption="Every so often the collector starts at the <b>root set</b> and follows every reference it can see: UPROPERTY pointers, arrays and maps of them. Whatever it reaches lives. Whatever it can't reach is destroyed. A plain C++ pointer is invisible to it, so the object it points at can be freed while the pointer still holds the old address." />
+
+Unreal's garbage collector (GC) runs **mark and sweep** every so often (by default about once a minute, and on level changes):
+
+1. **Mark.** Start from the **root set**: the engine, the game instance, the loaded world and its actors, and anything you add with `AddToRoot()`. Follow every reference that reflection can see. Mark everything reached.
+2. **Sweep.** Every `UObject` not marked is destroyed and its memory freed.
+
+The words that matter are "reflection can see". A reference counts only if it's in a `UPROPERTY` (or a container of them, or something you report by hand, shown in step 6).
+
+<Callout kind="core" title="Why not just delete?">
+Plain C++ has you pair every `new` with a `delete` (Stack & Heap's lessons on the heap and on smart pointers). Unreal objects are shared everywhere: a Blueprint, a level, an animation and three systems may all point at one actor. Nobody can safely be the one to `delete` it, so the engine traces what's still referenced instead, the way Java and C# do. You **never** `delete` a `UObject`.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>The crash every Unreal programmer meets
+
+<Code file="Broken.h" on="for reading: what not to do" check="skip">
+```cpp
+UCLASS()
+class AWeapon : public AActor
+{
+    GENERATED_BODY()
+
+    UWeaponStats* Stats;            // no UPROPERTY: the GC can't see this pointer
+};
+
+void AWeapon::BeginPlay()
+{
+    Super::BeginPlay();
+    Stats = NewObject<UWeaponStats>(this);
+}
+```
+</Code>
+
+`NewObject` creates `Stats`, and nothing the GC can see refers to it. About a minute later the GC frees it. `Stats` still holds the old address, so the next `Stats->Damage` reads freed memory: a crash, or worse, a wrong number. It often works in a quick test and crashes in a long session, which makes it hard to find.
+
+The fix is one line:
+
+<Code file="Fixed.h" on="for reading" check="skip">
+```cpp
+UPROPERTY()
+TObjectPtr<UWeaponStats> Stats;     // seen by the GC: kept alive while this weapon is
+```
+</Code>
+
+<Callout kind="warn" title="Rule of thumb">
+**Every member pointer to a UObject is a UPROPERTY.** Even if nobody edits it and no Blueprint reads it, write `UPROPERTY()` with no specifiers. Local variables inside a function are fine as raw pointers, because the GC never runs in the middle of your function on the game thread.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Destroyed is not the same as freed
+
+`Destroy()` on an actor doesn't free it straight away. It removes the actor from the world and marks it as **garbage**. Until the next GC pass the memory is still there, and your pointer is still non-null. Then, when the GC runs, `UPROPERTY` pointers to garbage objects are **set to null** for you.
+
+So between `Destroy` and the next collection, `if (Ptr)` says yes while the actor is already gone. Use **`IsValid(Ptr)`**, which checks for null *and* for "marked as garbage":
+
+<Code file="Checks.cpp" on="for reading" check="skip">
+```cpp
+if (IsValid(Target))          // not null, and not destroyed
+{
+    Target->TakeHit();
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 3</span>Which pointer, when
+
+| You want | Use | Keeps it alive? |
+|---|---|---|
+| A member that owns or uses a UObject | `UPROPERTY() TObjectPtr<T>` | yes |
+| A member that should *not* keep it alive ("if it's still around") | `TWeakObjectPtr<T>` | no; `Get()` returns null once it's gone |
+| A local variable in a function | `T*` | n/a |
+| An asset that may not be loaded yet (a mesh, a level, a big sound) | `TSoftObjectPtr<T>` | no; holds the asset's path; lesson 3-8 loads it |
+| A class to spawn, chosen in the editor | `TSubclassOf<T>` | yes |
+| A class that may not be loaded | `TSoftClassPtr<T>` | no |
+| A plain C++ object (not a UObject), shared | `TSharedPtr<T>`, `TSharedRef<T>` | reference-counted, like `std::shared_ptr` |
+| A plain C++ object with one owner | `TUniquePtr<T>` | freed with its owner, like `std::unique_ptr` |
+
+`TObjectPtr<T>` behaves like `T*`. In editor builds it also tracks access and can load objects lazily; in a packaged game it compiles down to a raw pointer. Use it for `UPROPERTY` members; use plain `T*` for parameters and locals.
+
+<Callout kind="warn" title="Don't mix the two families">
+Never put a UObject in a `TSharedPtr` or `TUniquePtr`: they'd try to `delete` it, and the GC would too. And never hold a plain struct with `TObjectPtr`. UObjects: the GC family. Everything else: the shared or unique family.
+</Callout>
+
+<Callout kind="unity" title="Coming from Unity?">
+C# is garbage-collected too, so this will feel familiar, with one twist that matches Unity's: a destroyed `GameObject` still exists as a C# object, and Unity's overloaded `== null` tells you it's dead. In Unreal, `IsValid()` plays that role. The difference is that Unreal's GC only sees `UPROPERTY` references, where C# sees every reference.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>The pool: why reuse
+
+Spawning and destroying actors costs time and creates garbage for the collector. A weapon that fires 600 rounds a minute shouldn't spawn 600 actors. A **pool** spawns a fixed number once, hides them, and hands them out and takes them back.
+
+The two classes have different pointer needs:
+
+- The **pool** owns its projectiles: a `UPROPERTY` array of `TObjectPtr`, so the GC keeps them alive as long as the pool lives.
+- Each **projectile** refers back to its pool, but mustn't keep it alive (if the level unloads the pool, the projectile shouldn't hold it in memory): a `TWeakObjectPtr`.
+
+<Code file="PooledProjectile.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "PooledProjectile.generated.h"
+
+class AProjectilePool;
+class USphereComponent;
+
+UCLASS()
+class MYGAME_API APooledProjectile : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    APooledProjectile();
+    virtual void Tick(float DeltaSeconds) override;
+
+    // Called by the pool: put the projectile in the world and send it flying.
+    void Launch(const FVector& From, const FVector& Direction, float Speed);
+
+    // Hide, stop, and return to the pool.
+    void Retire();
+
+    bool IsInUse() const { return bInUse; }
+    void SetPool(AProjectilePool* InPool) { Pool = InPool; }
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere, Category = "Projectile")
+    TObjectPtr<USphereComponent> Collision;
+
+    UPROPERTY(VisibleAnywhere, Category = "Projectile")
+    TObjectPtr<UStaticMeshComponent> Mesh;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Projectile", meta = (Units = "s"))
+    float MaxLifetime = 3.f;
+
+private:
+    // Weak: the projectile must not keep its pool alive.
+    TWeakObjectPtr<AProjectilePool> Pool;
+
+    FVector Velocity = FVector::ZeroVector;
+    float Age = 0.f;
+    bool bInUse = false;
+
+    void SetActive(bool bActive);
+};
+```
+</Code>
+
+<Code file="ProjectilePool.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "ProjectilePool.generated.h"
+
+class APooledProjectile;
+
+// Plain C++ stats: not a UObject, so it lives in a TUniquePtr, not a UPROPERTY.
+struct FPoolStats
+{
+    int32 Launched = 0;
+    int32 Exhausted = 0;   // times nobody was free
+    int32 PeakInUse = 0;
+};
+
+UCLASS()
+class MYGAME_API AProjectilePool : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    AProjectilePool();
+
+    // Fire one projectile, if one is free. Returns it, or null if the pool is exhausted.
+    UFUNCTION(BlueprintCallable, Category = "Pool")
+    APooledProjectile* Fire(const FVector& From, const FVector& Direction);
+
+    // Called by a projectile when it retires.
+    void Release(APooledProjectile* Projectile);
+
+    UFUNCTION(BlueprintPure, Category = "Pool")
+    int32 GetInUseCount() const { return InUse; }
+
+protected:
+    virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
+    UPROPERTY(EditAnywhere, Category = "Pool")
+    TSubclassOf<APooledProjectile> ProjectileClass;
+
+    UPROPERTY(EditAnywhere, Category = "Pool", meta = (ClampMin = "1", ClampMax = "500"))
+    int32 PoolSize = 40;
+
+    UPROPERTY(EditAnywhere, Category = "Pool", meta = (Units = "cm/s"))
+    float Speed = 4000.f;
+
+private:
+    // Strong references: these keep every pooled projectile alive.
+    UPROPERTY()
+    TArray<TObjectPtr<APooledProjectile>> All;
+
+    // Indexes into All that are free right now.
+    TArray<int32> Free;
+
+    int32 InUse = 0;
+    TUniquePtr<FPoolStats> Stats;
+};
+```
+</Code>
+
+<Code file="PooledProjectile.cpp" on="Source/MyGame/Private">
+```cpp
+#include "PooledProjectile.h"
+#include "ProjectilePool.h"
+#include "Components/SphereComponent.h"
+#include "Components/StaticMeshComponent.h"
+
+APooledProjectile::APooledProjectile()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bStartWithTickEnabled = false;
+
+    Collision = CreateDefaultSubobject<USphereComponent>(TEXT("Collision"));
+    Collision->SetSphereRadius(8.f);
+    Collision->SetCollisionProfileName(TEXT("BlockAllDynamic"));
+    SetRootComponent(Collision);
+
+    Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
+    Mesh->SetupAttachment(Collision);
+    Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+}
+
+void APooledProjectile::BeginPlay()
+{
+    Super::BeginPlay();
+    SetActive(false);         // every projectile starts parked: hidden, no collision, no tick
+}
+
+void APooledProjectile::SetActive(bool bActive)
+{
+    bInUse = bActive;
+    SetActorHiddenInGame(!bActive);
+    SetActorEnableCollision(bActive);
+    SetActorTickEnabled(bActive);
+}
+
+void APooledProjectile::Launch(const FVector& From, const FVector& Direction, float Speed)
+{
+    SetActorLocationAndRotation(From, Direction.Rotation());
+    Velocity = Direction.GetSafeNormal() * Speed;
+    Age = 0.f;
+    SetActive(true);
+}
+
+void APooledProjectile::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+
+    Age += DeltaSeconds;
+    if (Age >= MaxLifetime)
+    {
+        Retire();
+        return;
+    }
+
+    // Move with a sweep, so we stop at the first thing in the way.
+    FHitResult Hit;
+    AddActorWorldOffset(Velocity * DeltaSeconds, true, &Hit);
+    if (Hit.bBlockingHit)
+    {
+        Retire();
+    }
+}
+
+void APooledProjectile::Retire()
+{
+    if (!bInUse)
+    {
+        return;               // already retired: don't release twice
+    }
+    SetActive(false);
+
+    // The pool may have gone (level unloaded): the weak pointer then gives null.
+    if (AProjectilePool* P = Pool.Get())
+    {
+        P->Release(this);
+    }
+}
+```
+</Code>
+
+<Code file="ProjectilePool.cpp" on="Source/MyGame/Private">
+```cpp
+#include "ProjectilePool.h"
+#include "PooledProjectile.h"
+#include "Engine/World.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogPool, Log, All);
+
+AProjectilePool::AProjectilePool()
+{
+    PrimaryActorTick.bCanEverTick = false;
+    ProjectileClass = APooledProjectile::StaticClass();
+}
+
+void AProjectilePool::BeginPlay()
+{
+    Super::BeginPlay();
+
+    Stats = MakeUnique<FPoolStats>();
+    All.Reserve(PoolSize);
+    Free.Reserve(PoolSize);
+
+    FActorSpawnParameters Params;
+    Params.Owner = this;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+    for (int32 i = 0; i < PoolSize; ++i)
+    {
+        APooledProjectile* P = GetWorld()->SpawnActor<APooledProjectile>(
+            ProjectileClass, GetActorLocation(), FRotator::ZeroRotator, Params);
+        if (!P)
+        {
+            continue;
+        }
+        P->SetPool(this);              // it hides itself in its own BeginPlay
+        Free.Add(All.Add(P));
+    }
+    UE_LOG(LogPool, Log, TEXT("%s: pooled %d projectiles"), *GetName(), All.Num());
+}
+
+APooledProjectile* AProjectilePool::Fire(const FVector& From, const FVector& Direction)
+{
+    if (Free.IsEmpty())
+    {
+        ++Stats->Exhausted;
+        return nullptr;                // the caller decides: skip the shot, or wait
+    }
+
+    const int32 Index = Free.Pop();
+    APooledProjectile* P = All[Index];
+    if (!IsValid(P))
+    {
+        return nullptr;                // destroyed by something else; never touch it
+    }
+
+    P->Launch(From, Direction, Speed);
+    ++InUse;
+    ++Stats->Launched;
+    Stats->PeakInUse = FMath::Max(Stats->PeakInUse, InUse);
+    return P;
+}
+
+void AProjectilePool::Release(APooledProjectile* Projectile)
+{
+    const int32 Index = All.Find(Projectile);
+    if (Index != INDEX_NONE && !Free.Contains(Index))
+    {
+        Free.Add(Index);
+        InUse = FMath::Max(0, InUse - 1);
+    }
+}
+
+void AProjectilePool::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (Stats)
+    {
+        UE_LOG(LogPool, Log, TEXT("%s: launched %d, peak %d in use, exhausted %d times"),
+               *GetName(), Stats->Launched, Stats->PeakInUse, Stats->Exhausted);
+    }
+    for (APooledProjectile* P : All)
+    {
+        if (IsValid(P))
+        {
+            P->Destroy();
+        }
+    }
+    All.Empty();
+    Super::EndPlay(Reason);
+}
+```
+</Code>
+
+Every pointer here was chosen on purpose:
+
+- `All` is a `UPROPERTY` array: the pool keeps its projectiles alive.
+- `Pool` in the projectile is weak: a retiring projectile checks whether the pool still exists.
+- `Free` holds **indexes**, not pointers, so it needs no GC care at all.
+- `Stats` isn't a UObject, so a `TUniquePtr` owns it and frees it with the pool.
+- `Fire` calls `IsValid` before using a projectile, in case something else destroyed one.
+- `Retire` returns early when already retired, so a projectile can't be released twice (once by timing out, once by hitting a wall in the same frame).
+
+`Free.Add(All.Add(P))` works because `TArray::Add` returns the new element's index.
+
+## <span class="sec-tag">Step 5</span>Fire it
+
+<Steps title="Try the pool">
+
+1. Build with the editor closed. Make `BP_PooledBolt` from `PooledProjectile` and give its **Mesh** a small sphere scaled to 0.15 with an emissive material.
+2. Place a `ProjectilePool`, set **Projectile Class** to `BP_PooledBolt`, **Pool Size** 20.
+3. In your drone or character Blueprint, on a fire input, get the pool (a variable set with the eyedropper, or **Get Actor Of Class**) and call **Fire** with your camera's location and forward vector.
+4. Hold fire. Count bolts in the **Outliner** while playing: there are always exactly 20. When all are in flight, **Fire** returns nothing until one retires.
+5. Stop playing and read the **Output Log** (filter `LogPool`): launched, peak and exhausted counts.
+
+</Steps>
+
+<Callout kind="unreal" title="Watch the collector">
+Type `obj gc` in the console to force a collection right now. When testing for missing `UPROPERTY`s, forcing a GC straight after creating objects shakes out the bug in seconds instead of minutes.
+</Callout>
+
+## <span class="sec-tag">Step 6</span>Holding UObjects from plain C++
+
+Sometimes a class that isn't a UObject (a module, a Slate widget, a plain manager) must keep a UObject alive. It can't use `UPROPERTY`. Two ways:
+
+<Code file="NonUObjectHolders.cpp" on="for reading" check="skip">
+```cpp
+// 1. Simplest: a strong pointer that roots its object while it exists.
+TStrongObjectPtr<UTexture2D> Icon(NewObject<UTexture2D>());
+
+// 2. Report references by hand: derive from FGCObject.
+class FIconCache : public FGCObject
+{
+public:
+    TArray<TObjectPtr<UTexture2D>> Icons;
+
+    virtual void AddReferencedObjects(FReferenceCollector& Collector) override
+    {
+        Collector.AddReferencedObjects(Icons);
+    }
+    virtual FString GetReferencerName() const override { return TEXT("FIconCache"); }
+};
+```
+</Code>
+
+`AddToRoot()` also keeps an object alive forever, until `RemoveFromRoot()`. It's easy to forget the second half and leak, so prefer the two above.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Random crash after a minute or two, deep in your code | A member pointer to a UObject without `UPROPERTY` | Add `UPROPERTY()`; test with `obj gc` |
+| `if (Enemy)` passes, then a crash in `Enemy->…` | The actor was destroyed but not yet collected | Use `IsValid(Enemy)` |
+| Object you created vanishes | Nothing holds it in a `UPROPERTY` | Store it in one, or give it an outer that's stored |
+| Memory keeps growing | Something holds old objects strongly (an array never cleared, `AddToRoot` never undone) | Clear arrays you no longer need; use weak pointers for "if still around" |
+| Crash freeing a `TSharedPtr` | A UObject was put in it | Use `TObjectPtr` with `UPROPERTY` instead |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which references does the garbage collector follow?', o:['Every pointer in memory','Only those reflection can see, such as UPROPERTY members','Only local variables','Only TSharedPtr'], a:1, w:'The GC walks reflected references from the root set.'},
+  {q:'A projectile should refer to its pool without keeping the pool alive. Use…', o:['UPROPERTY() TObjectPtr<AProjectilePool>','TWeakObjectPtr<AProjectilePool>','TSharedPtr<AProjectilePool>','AProjectilePool&'], a:1, w:'A weak object pointer gives null once the target is gone and doesn\'t keep it alive.'},
+  {q:'Why IsValid(Ptr) rather than if (Ptr)?', o:['It\'s faster','It also catches objects that are destroyed but not yet collected','It loads the object','It adds a UPROPERTY'], a:1, w:'Between Destroy and the next GC pass the pointer is non-null but the object is garbage.'},
+  {q:'A plain C++ struct of statistics, owned by one actor. Hold it with…', o:['UPROPERTY() TObjectPtr','TUniquePtr','TWeakObjectPtr','A raw new with no delete'], a:1, w:'Non-UObjects use the smart pointers; one owner means TUniquePtr.'},
+  {q:'How do you free a UObject yourself?', o:['delete Obj','Obj->~UObject()','You don\'t: drop the references (or Destroy an actor) and the GC frees it','free(Obj)'], a:2, w:'Never delete UObjects. Actors are Destroyed; everything is freed by the collector.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Find the bug
+
+Which of these members are dangerous, and how do you fix each?
+
+```cpp
+UCLASS() class AEnemyManager : public AActor
+{
+    GENERATED_BODY()
+    TArray<AActor*> Enemies;
+    UPROPERTY() TObjectPtr<AActor> Boss;
+    FVector* LastSeen;
+    TSharedPtr<UObject> Config;
+};
+```
+
+<details>
+<summary>Show a solution</summary>
+
+- `TArray<AActor*> Enemies;` **dangerous**: the GC doesn't see these pointers. They won't keep enemies alive (fine), but they also won't be nulled when enemies are destroyed and collected, so the array fills with dangling pointers. Fix: `UPROPERTY() TArray<TObjectPtr<AActor>> Enemies;` or `TArray<TWeakObjectPtr<AActor>>` if the manager shouldn't keep them alive.
+- `Boss` is fine. Still check `IsValid(Boss)` before using it.
+- `FVector* LastSeen;` isn't a UObject at all; a pointer to a vector is unusual and probably meant to be a plain `FVector LastSeen;` value.
+- `TSharedPtr<UObject> Config;` **wrong family**: a UObject must not be in a shared pointer. Fix: `UPROPERTY() TObjectPtr<UObject> Config;`.
+</details>
+
+### 2. Grow when empty
+
+Instead of returning null when the pool is exhausted, let it grow by up to `MaxExtra` projectiles.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `UPROPERTY(EditAnywhere, Category = "Pool") int32 MaxExtra = 10;` and in `Fire`, before giving up:
+
+```cpp
+if (Free.IsEmpty() && All.Num() < PoolSize + MaxExtra)
+{
+    FActorSpawnParameters Params;
+    Params.Owner = this;
+    if (APooledProjectile* P = GetWorld()->SpawnActor<APooledProjectile>(ProjectileClass, From, FRotator::ZeroRotator, Params))
+    {
+        P->SetPool(this);
+        Free.Add(All.Add(P));
+    }
+}
+```
+
+Because new projectiles go into the `UPROPERTY` array `All`, they're safe from the GC immediately. Logging when the pool grows tells you to raise `PoolSize` for that weapon.
+</details>
+
+### 3. A shared target list
+
+Two turrets should share one list of target *locations* (not actors), and the list should be freed when the last turret stops using it. Which pointer type?
+
+<details>
+<summary>Show a solution</summary>
+
+A list of `FVector`s isn't a UObject, and it has several owners, so a `TSharedPtr`:
+
+```cpp
+// a plain struct
+struct FTargetList { TArray<FVector> Points; };
+
+// in each turret (not a UPROPERTY: the GC isn't involved)
+TSharedPtr<FTargetList> Targets;
+
+// whoever sets them up:
+TSharedPtr<FTargetList> Shared = MakeShared<FTargetList>();
+TurretA->Targets = Shared;
+TurretB->Targets = Shared;
+```
+
+The list is freed when the last `TSharedPtr` to it goes away. If the list held *actors* instead of locations, you'd switch families: a `UPROPERTY` array on some UObject that both turrets reference.
+</details>

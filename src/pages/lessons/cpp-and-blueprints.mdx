@@ -1,0 +1,421 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "C++ and Blueprints together"
+sheet: c
+module: c6
+meta: about 2 hours · after lesson 3-5 · 2 C++ files · 3 Blueprints · 5-question quiz · 3 exercises
+lede: "Real Unreal projects aren't C++ or Blueprints: they're both, with a clear line between them. You'll learn the four ways C++ and Blueprints talk (callable and pure functions, implementable and native events), make Blueprint children of a C++ class, and decide what belongs on which side. The build is a weapon base class written once in C++ that three Blueprint weapons extend, each in a few nodes."
+video: cy82v7ZDdoQ
+videoNote: "A short, practical look at BlueprintNativeEvent: a C++ function with a default body that a Blueprint can override. This lesson uses it, along with the other three specifiers, to build a weapon family."
+next:
+  href: lessons/delegates-interfaces/
+  label: "Next: delegates, interfaces and gameplay tags"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>One base, many children
+
+<Fig name="c6-split" wide caption="<b>AWeaponBase</b> holds the rules: ammo, fire rate, tracing, damage. Each Blueprint child sets numbers, adds effects in <b>OnFired</b>, and may change <b>CanFire</b>. The specifiers on the left decide what a child can see, call and override." />
+
+Epic's own sample projects and most studios split work the same way:
+
+| C++ is better for | Blueprints are better for |
+|---|---|
+| Systems used by many things: health, inventory, weapons, saving | One-off logic: this door, this cutscene trigger |
+| Anything maths-heavy or run on many objects every frame | Timing, effects, sounds, camera shakes: the "feel" |
+| Code that must be reviewed, diffed and merged in Git | Quick iteration by designers without compiling |
+| Defining the data and the rules | Choosing the assets and tuning the numbers |
+
+The pattern is the one from lesson 3-1: **a C++ base class with the rules, Blueprint children with the assets and the feel**. Blueprints never need to know C++, and C++ never refers to a specific Blueprint asset by path.
+
+## <span class="sec-tag">Step 1</span>The four specifiers
+
+| Specifier | Written in | Called from | Use for |
+|---|---|---|---|
+| `BlueprintCallable` | C++ | C++ and Blueprints | Actions: `StartFire`, `Reload` |
+| `BlueprintPure` | C++ | C++ and Blueprints (no exec pins) | Questions: `GetAmmo`, `IsReloading` |
+| `BlueprintImplementableEvent` | **Blueprint only** (no C++ body) | C++ | Hooks where C++ says "this happened" and the Blueprint adds effects |
+| `BlueprintNativeEvent` | C++ default in `Name_Implementation`, Blueprint may override | C++ (and Blueprints, if also Callable) | Rules with a sensible default a child may change |
+
+For a native event you declare `CanFire()` and write `CanFire_Implementation()`. Always **call** `CanFire()`, never the `_Implementation`: the generated `CanFire()` checks for a Blueprint override first and falls back to your C++ body.
+
+<Callout kind="unity" title="Coming from Unity?">
+An implementable event is like a `UnityEvent` hook or an abstract method a designer fills in; a native event is a `virtual` method with a default body. The big difference: in Unity, both sides are C#. In Unreal, the child is a visual graph that can still override your C++ virtuals, as long as they're marked for it.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>The weapon base class
+
+Add a C++ **Actor** class named `WeaponBase`. `Abstract` stops anyone placing the bare base class: only its children are real weapons.
+
+<Code file="WeaponBase.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "WeaponBase.generated.h"
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnAmmoChanged, int32, Ammo, int32, MagazineSize);
+
+UCLASS(Abstract)
+class MYGAME_API AWeaponBase : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    AWeaponBase();
+
+    // Hold the trigger: fires now and keeps firing at FireRate (or once, if not automatic).
+    UFUNCTION(BlueprintCallable, Category = "Weapon")
+    void StartFire();
+
+    UFUNCTION(BlueprintCallable, Category = "Weapon")
+    void StopFire();
+
+    UFUNCTION(BlueprintCallable, Category = "Weapon")
+    void Reload();
+
+    UFUNCTION(BlueprintPure, Category = "Weapon")
+    int32 GetAmmo() const { return Ammo; }
+
+    UFUNCTION(BlueprintPure, Category = "Weapon")
+    bool IsReloading() const { return bReloading; }
+
+    // Bound by UI to redraw the ammo counter (delegates are lesson 3-7).
+    UPROPERTY(BlueprintAssignable, Category = "Weapon")
+    FOnAmmoChanged OnAmmoChanged;
+
+protected:
+    virtual void BeginPlay() override;
+
+    // Children add muzzle flash, sound, tracers. No C++ body.
+    UFUNCTION(BlueprintImplementableEvent, Category = "Weapon")
+    void OnFired(const FHitResult& Hit, bool bHitSomething);
+
+    UFUNCTION(BlueprintImplementableEvent, Category = "Weapon")
+    void OnReloadStarted();
+
+    // May this weapon fire right now? Default: has ammo and isn't reloading. Children may add rules.
+    UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Weapon")
+    bool CanFire() const;
+    virtual bool CanFire_Implementation() const;
+
+    UPROPERTY(VisibleAnywhere, Category = "Weapon")
+    TObjectPtr<USceneComponent> Root;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Weapon")
+    TObjectPtr<UStaticMeshComponent> Mesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Weapon")
+    TObjectPtr<USceneComponent> Muzzle;
+
+    // Tuning: set on each Blueprint child.
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Stats", meta = (ClampMin = "0"))
+    float Damage = 20.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Stats", meta = (ClampMin = "0.1"))
+    float ShotsPerSecond = 5.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Stats", meta = (ClampMin = "1"))
+    int32 MagazineSize = 12;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Stats", meta = (Units = "s"))
+    float ReloadTime = 1.5f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Stats", meta = (Units = "cm"))
+    float Range = 10000.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Stats")
+    bool bAutomatic = false;
+
+    // How many traces per shot (a shotgun fires several), spread in degrees.
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Stats", meta = (ClampMin = "1"))
+    int32 PelletsPerShot = 1;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Stats", meta = (ClampMin = "0", ClampMax = "45"))
+    float SpreadDegrees = 0.f;
+
+    // Children may read this (e.g. to show a charge meter) but not set it.
+    UPROPERTY(BlueprintReadOnly, Category = "Weapon")
+    int32 Ammo = 0;
+
+private:
+    bool bReloading = false;
+    FTimerHandle AutoFireTimer;
+    FTimerHandle ReloadTimer;
+
+    void FireOnce();
+    void FinishReload();
+};
+```
+</Code>
+
+<Code file="WeaponBase.cpp" on="Source/MyGame/Private">
+```cpp
+#include "WeaponBase.h"
+#include "Components/StaticMeshComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
+
+AWeaponBase::AWeaponBase()
+{
+    PrimaryActorTick.bCanEverTick = false;
+
+    Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+    SetRootComponent(Root);
+
+    Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
+    Mesh->SetupAttachment(Root);
+    Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+    Muzzle = CreateDefaultSubobject<USceneComponent>(TEXT("Muzzle"));
+    Muzzle->SetupAttachment(Mesh);
+}
+
+void AWeaponBase::BeginPlay()
+{
+    Super::BeginPlay();
+    Ammo = MagazineSize;
+    OnAmmoChanged.Broadcast(Ammo, MagazineSize);
+}
+
+bool AWeaponBase::CanFire_Implementation() const
+{
+    return Ammo > 0 && !bReloading;
+}
+
+void AWeaponBase::StartFire()
+{
+    FireOnce();
+    if (bAutomatic)
+    {
+        GetWorldTimerManager().SetTimer(AutoFireTimer, this, &AWeaponBase::FireOnce, 1.f / ShotsPerSecond, true);
+    }
+}
+
+void AWeaponBase::StopFire()
+{
+    GetWorldTimerManager().ClearTimer(AutoFireTimer);
+}
+
+void AWeaponBase::FireOnce()
+{
+    if (!CanFire())          // calls the Blueprint override if there is one
+    {
+        StopFire();
+        return;
+    }
+
+    --Ammo;
+    OnAmmoChanged.Broadcast(Ammo, MagazineSize);
+
+    const FVector Start = Muzzle->GetComponentLocation();
+    const FVector Aim = Muzzle->GetForwardVector();
+
+    for (int32 i = 0; i < PelletsPerShot; ++i)
+    {
+        const FVector Dir = FMath::VRandCone(Aim, FMath::DegreesToRadians(SpreadDegrees));
+        const FVector End = Start + Dir * Range;
+
+        FHitResult Hit;
+        FCollisionQueryParams Params(TEXT("WeaponTrace"), false, this);
+        Params.AddIgnoredActor(GetOwner());
+        const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
+
+        if (bHit && Hit.GetActor())
+        {
+            UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Damage / PelletsPerShot, Dir, Hit,
+                                               GetInstigatorController(), this, nullptr);
+        }
+        OnFired(Hit, bHit);   // each child decides what this looks and sounds like
+    }
+
+    if (Ammo == 0)
+    {
+        Reload();
+    }
+}
+
+void AWeaponBase::Reload()
+{
+    if (bReloading || Ammo == MagazineSize)
+    {
+        return;
+    }
+    bReloading = true;
+    StopFire();
+    OnReloadStarted();
+    GetWorldTimerManager().SetTimer(ReloadTimer, this, &AWeaponBase::FinishReload, ReloadTime, false);
+}
+
+void AWeaponBase::FinishReload()
+{
+    bReloading = false;
+    Ammo = MagazineSize;
+    OnAmmoChanged.Broadcast(Ammo, MagazineSize);
+}
+```
+</Code>
+
+Damage is applied with the engine's damage system; lesson 4-4 builds the health component that receives it. For now, anything you hit just ignores it.
+
+<Callout kind="core" title="Why CanFire is const">
+`CanFire` only answers a question, so it's `const`: it promises not to change the weapon. Native events can be `const`, and Blueprint overrides of them are then marked as const functions too, which stops a designer from changing variables inside a check by accident.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Three Blueprint children
+
+Build with the editor closed and reopen. In the Content Browser, find **C++ Classes > MyGame > WeaponBase**, right-click > **Create Blueprint class based on WeaponBase**, three times.
+
+<Steps title="BP_Pistol: numbers only">
+
+1. Open it. In the **Components** panel, select **Mesh** and pick a pistol-shaped mesh (or a scaled cube). Move **Muzzle** to the barrel's end.
+2. In **Class Defaults**, under **Weapon > Stats**: Damage 25, Shots Per Second 4, Magazine Size 12, Automatic off.
+3. That's a working pistol. No graph at all.
+
+</Steps>
+
+<Steps title="BP_Shotgun: numbers and effects">
+
+1. Stats: Damage 80 (split across pellets), Pellets Per Shot 8, Spread Degrees 6, Magazine Size 6, Reload Time 2.2.
+2. In the Event Graph, right-click and search **Event On Fired**. It appears because it's a `BlueprintImplementableEvent`.
+
+</Steps>
+
+<BP name="BP_Shotgun" graph="Event Graph" rows={[
+  ['ev:Event On Fired|Hit|Hit Something', 'flow:Branch|Condition: Hit Something', 'fn:Spawn Emitter at Location|Location: Hit > Impact Point', 'fn:Draw Debug Line|Start: Muzzle Location|End: Hit > Impact Point'],
+  ['ev:Event On Reload Started', 'fn:Play Sound at Location|Sound: S_ShotgunPump|Location: Get Actor Location'],
+]} note="C++ calls <b>OnFired</b> once per pellet; the Blueprint draws a tracer and an impact for each. Replace the debug line with a Niagara tracer in Sheet 8." />
+
+<Steps title="BP_Railgun: a new rule">
+
+1. Stats: Damage 150, Magazine Size 4, Automatic off.
+2. Add a float variable `Charge` (0 to 1). Increase it on Tick by `Delta Seconds × 0.5`, clamped to 1; set it to 0 in **Event On Fired**.
+3. In **My Blueprint > Functions**, press **Override** and pick **Can Fire**. It opens with a Parent call already in it.
+
+</Steps>
+
+<BP name="BP_Railgun" graph="Can Fire (override)" rows={[
+  ['ev:Can Fire', 'fn:Parent: Can Fire', 'pure:AND|Parent Return Value|Charge ≥ 1.0', 'fn:Return Node|Return Value'],
+]} note="Calling <b>Parent: Can Fire</b> keeps the C++ rules (ammo, not reloading) and adds one more. Leave the parent call out and the railgun would fire while reloading." />
+
+Now `FireOnce` in C++, which knows nothing about charge, refuses to fire until the railgun is charged. That's a native event at work.
+
+## <span class="sec-tag">Step 4</span>Use the family through the base
+
+Code that uses a weapon only needs the base class. In your character or drone Blueprint, make a variable `CurrentWeapon` of type **Weapon Base (Object Reference)**, spawn one of the three children into it, and attach it to the camera:
+
+<BP name="BP_Drone" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Spawn Actor from Class|Class: BP_Shotgun|Owner: self', 'fn:Attach Actor To Component|Parent: Camera|Rule: Snap to Target', 'var:SET Current Weapon'],
+  ['ev:EnhancedInputAction IA_Fire|Started', 'fn:Start Fire|Target: Current Weapon'],
+  ['ev:EnhancedInputAction IA_Fire|Completed', 'fn:Stop Fire|Target: Current Weapon'],
+  ['ev:EnhancedInputAction IA_Reload|Started', 'fn:Reload|Target: Current Weapon'],
+]} note="Swap <b>BP_Shotgun</b> for <b>BP_Pistol</b> or <b>BP_Railgun</b> and nothing else changes: the drone talks to <b>Weapon Base</b>, and each child behaves its own way." />
+
+Make `IA_Fire` (Digital, left mouse and right trigger) and `IA_Reload` (R, gamepad face left) and add them to `IMC_Drone`, as in lesson 1-6.
+
+## <span class="sec-tag">Step 5</span>Moving a Blueprint to C++
+
+Projects often start in Blueprints and move the heavy parts to C++ later. The safe way:
+
+<Steps title="Reparent instead of rewriting">
+
+1. Write a C++ class with the same variables (same names and types) as the Blueprint's, as `UPROPERTY`s.
+2. Open the Blueprint, **File > Reparent Blueprint** (or **Class Settings > Parent Class**), and pick the new C++ class.
+3. The Blueprint now has two of each variable: its own and the inherited one. Replace uses of its own with the inherited one (right-click a Get node > **Replace references**), then delete its own.
+4. Move graph logic into C++ functions one piece at a time, calling them from the Blueprint, and test after each.
+
+</Steps>
+
+<Callout kind="warn" title="Don't nativise everything">
+Moving logic to C++ makes it faster and easier to review, but slower to tweak. Profile first (lesson 10-1): most Blueprint graphs cost little, and what's slow is usually a loop over many objects every frame. Move that, and leave the rest where designers can reach it.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Can't find **Event On Fired** | Not a `BlueprintImplementableEvent`, or the editor runs old code | Check the specifier; rebuild with the editor closed |
+| Linker error about `CanFire` | You wrote `CanFire()`'s body yourself | Write only `CanFire_Implementation`; UHT generates `CanFire` |
+| Railgun's override is ignored | C++ calls `CanFire_Implementation()` directly | Call `CanFire()` |
+| Railgun fires while reloading | Override doesn't call the parent | Add **Parent: Can Fire** and AND its result |
+| Blueprint child lost its values after a C++ change | A property was renamed | Use `meta = (DisplayName)` to change the label, or add a Core Redirect for the rename |
+| Can't place `WeaponBase` | It's `Abstract` | By design: place a child |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'C++ should tell a Blueprint "a shot was fired" so it can add effects, with no C++ body. Use…', o:['BlueprintCallable','BlueprintPure','BlueprintImplementableEvent','BlueprintNativeEvent'], a:2, w:'Implementable events are declared in C++ and implemented only in Blueprints.'},
+  {q:'For a BlueprintNativeEvent named CanFire, which do you write in the .cpp?', o:['CanFire','CanFire_Implementation','CanFire_Validate','Both'], a:1, w:'UHT generates CanFire, which calls the Blueprint override or your _Implementation.'},
+  {q:'Which should C++ call to respect a Blueprint override?', o:['CanFire_Implementation()','CanFire()','Super::CanFire()','Execute_CanFire()'], a:1, w:'The generated function looks for an override first.'},
+  {q:'What does UCLASS(Abstract) do?', o:['Makes the class faster','Stops the class itself being placed or spawned; children are fine','Hides it from C++','Makes all functions virtual'], a:1, w:'Abstract base classes can only be used through their children.'},
+  {q:'Which is the best fit for Blueprints rather than C++?', o:['An inventory system used by every character','The timing and sound of one boss\'s entrance','A function run on 5,000 actors every frame','Save game serialisation'], a:1, w:'One-off feel and timing suits Blueprints; shared systems and heavy loops suit C++.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Overheat
+
+Give the pistol an overheat rule in Blueprints only: each shot adds 0.15 heat, heat falls by 0.4 a second, and it can't fire above 1.0.
+
+<details>
+<summary>Show a solution</summary>
+
+In `BP_Pistol`, add a float `Heat`. On **Event Tick**, set `Heat = Max(0, Heat − Delta Seconds × 0.4)`. In **Event On Fired**, set `Heat = Heat + 0.15`. Override **Can Fire**:
+
+<BP name="BP_Pistol" graph="Can Fire (override)" rows={[
+  ['ev:Can Fire', 'fn:Parent: Can Fire', 'pure:AND|Parent Return Value|Heat < 1.0', 'fn:Return Node|Return Value'],
+]} />
+
+Note that **On Fired** runs once per pellet, so on a multi-pellet weapon you'd add heat in a different place. Nothing in C++ changed: that's the point of a native event.
+</details>
+
+### 2. Expose a hook
+
+Designers want to play an "empty click" sound when firing with no ammo. Add what's needed in C++, and say which specifier and why.
+
+<details>
+<summary>Show a solution</summary>
+
+In the header:
+
+```cpp
+UFUNCTION(BlueprintImplementableEvent, Category = "Weapon")
+void OnDryFire();
+```
+
+In `FireOnce`, where `CanFire()` fails:
+
+```cpp
+if (!CanFire())
+{
+    if (Ammo == 0 && !IsReloading()) OnDryFire();
+    StopFire();
+    return;
+}
+```
+
+`BlueprintImplementableEvent`, because C++ has nothing to do here: it only announces the moment, and each weapon's Blueprint picks its own sound. If there were a sensible default (say, a generic click for every weapon), `BlueprintNativeEvent` with the default in `OnDryFire_Implementation` would be better.
+</details>
+
+### 3. Where does it go?
+
+Sort these into C++ base, Blueprint child, or either: (a) the line trace; (b) which sound the shotgun plays; (c) reload timing rules; (d) camera shake strength; (e) ammo count replication in multiplayer.
+
+<details>
+<summary>Show a solution</summary>
+
+- (a) **C++ base.** Shared by every weapon, and the place a bug would hurt most.
+- (b) **Blueprint child.** An asset choice: `OnReloadStarted` / `OnFired`.
+- (c) **C++ base**, with the time as an `EditDefaultsOnly` number children set.
+- (d) **Blueprint child** (or a number on the base). It's feel; designers tune it constantly.
+- (e) **C++ base.** Networking rules are part of the system (Sheet 9), and must be identical for every weapon.
+
+A good test: if a bug in it would affect every weapon, it belongs in the base.
+</details>

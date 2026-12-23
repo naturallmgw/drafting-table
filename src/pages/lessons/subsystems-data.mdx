@@ -1,0 +1,539 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Subsystems, data assets and data tables"
+sheet: c
+module: c8
+meta: about 2½ hours · after lesson 3-7 · 4 C++ files · 1 CSV · 5-question quiz · 3 exercises
+lede: "Two questions come up in every Unreal game: where does code live that isn't an actor, and where does data live that isn't code? Subsystems answer the first: objects the engine creates for you, tied to the game, a level or a player. Data assets and data tables answer the second: designers fill them in, code reads them. You'll also learn soft references and async loading, so big assets load only when needed. The build is a quest system that survives level changes, fed by a table you can edit in a spreadsheet."
+video: v85ZEkpl2Io
+videoNote: "A practical introduction to subsystems, including world subsystems and tickable ones. This lesson builds a game instance subsystem the same way and connects it to a data table."
+next:
+  href: lessons/gameplay-framework/
+  label: "Next sheet: the gameplay framework"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Who lives how long
+
+<Fig name="c8-subsystems" wide caption="Each kind of subsystem is created and destroyed with its owner. A <b>world</b> subsystem is rebuilt with every level; a <b>game instance</b> subsystem lasts from launch to quit, so it's the place for quest progress. Bottom: a data table is a grid of rows, each row a USTRUCT." />
+
+## <span class="sec-tag">Step 1</span>Subsystems
+
+A **subsystem** is a class the engine creates automatically, one per owner, with no setup: no placing an actor, no spawning, no singleton code. Declare the class and it exists.
+
+| Base class | One per | Lives | Good for |
+|---|---|---|---|
+| `UEngineSubsystem` | engine | whole program, editor included | Tools, global services |
+| `UGameInstanceSubsystem` | game | launch to quit, across levels | Quests, achievements, settings, analytics |
+| `UWorldSubsystem` | level (world) | while that level is loaded | Things tied to one level: spawn points, a level's puzzle state |
+| `ULocalPlayerSubsystem` | local player | while that player exists | Per-player UI state, input (Enhanced Input's is one) |
+
+From C++, get one through its owner. From Blueprints, search for its name: Unreal adds a **Get *Name* Subsystem** node for every subsystem automatically.
+
+<Code file="GettingSubsystems.cpp" on="for reading" check="skip">
+```cpp
+UQuestSubsystem* Quests = GetGameInstance()->GetSubsystem<UQuestSubsystem>();      // from an actor
+UMyWorldSubsystem* Spawns = GetWorld()->GetSubsystem<UMyWorldSubsystem>();
+UEnhancedInputLocalPlayerSubsystem* Input =
+    ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer());
+```
+</Code>
+
+<Callout kind="unity" title="Coming from Unity?">
+A subsystem replaces the "singleton MonoBehaviour on a DontDestroyOnLoad object" pattern, without the GameObject. Data tables and data assets play the role of ScriptableObjects; a data table is like a ScriptableObject holding a list, editable as a spreadsheet.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Data assets and data tables
+
+Both keep **data out of code**, so designers can add a quest, a weapon or an enemy without a programmer.
+
+| | Data asset | Data table |
+|---|---|---|
+| What it is | One asset per thing (`DA_Sword`, `DA_Axe`), an instance of a `UDataAsset` class | One asset holding many rows of one `USTRUCT` |
+| Edited in | The Details panel | A grid editor, or a CSV or JSON file from a spreadsheet |
+| Can hold | Anything: references, arrays, nested structs, even functions on the class | Simple fields work best; references as soft pointers |
+| Best for | Fewer, richer things (weapons, characters, abilities) | Many similar rows (quests, dialogue lines, loot, level-up XP) |
+
+A **primary data asset** (`UPrimaryDataAsset`) is a data asset the **Asset Manager** can find and load by ID, without anything referencing it. You register its type in **Project Settings > Game > Asset Manager**.
+
+## <span class="sec-tag">Step 3</span>Soft references and async loading
+
+A normal `UPROPERTY` pointer to an asset (`TObjectPtr<UTexture2D>`) is a **hard reference**: when the thing holding it loads, the asset loads too, and so does everything *it* references. Point a quest table at 200 quest icons with hard references, and all 200 icons load the moment the table does.
+
+A **soft reference** (`TSoftObjectPtr<UTexture2D>`) stores only the asset's **path**. Nothing loads until you ask:
+
+- `Icon.LoadSynchronous()` loads now and waits. Fine for small things at a loading screen; a hitch during play.
+- `UAssetManager::GetStreamableManager().RequestAsyncLoad(Path, Callback)` loads in the background and calls you when done. The right choice during play.
+
+<Callout kind="tip" title="See what you're pulling in">
+Right-click any asset > **Reference Viewer** to see what it hard-references, and **Size Map** to see how much memory loading it costs. A character Blueprint that pulls in every weapon in the game through hard references is a classic cause of long load times.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>The quest row
+
+Add `"DeveloperSettings"` and `"GameplayTags"` to the dependencies in `MyGame.Build.cs` (the second may be there from lesson 3-7). Then the row struct, one row per quest:
+
+<Code file="QuestTypes.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataTable.h"
+#include "QuestTypes.generated.h"
+
+class UTexture2D;
+
+// One row of DT_Quests. The row's Name column is the quest's id (Q_Wolves).
+USTRUCT(BlueprintType)
+struct FQuestRow : public FTableRowBase
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FText Title;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (MultiLine = "true"))
+    FText Description;
+
+    // What counts toward the goal, e.g. Wolf or Herb. Matched against AddProgress.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FName TargetId;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "1"))
+    int32 Goal = 1;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0"))
+    int32 RewardGold = 0;
+
+    // Another quest that starts when this one ends (may be None).
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FName NextQuest;
+
+    // Soft: icons load only when a quest is shown.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    TSoftObjectPtr<UTexture2D> Icon;
+};
+
+USTRUCT(BlueprintType)
+struct FQuestState
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly) FName QuestId;
+    UPROPERTY(BlueprintReadOnly) int32 Progress = 0;
+    UPROPERTY(BlueprintReadOnly) int32 Goal = 1;
+    UPROPERTY(BlueprintReadOnly) bool bComplete = false;
+};
+```
+</Code>
+
+## <span class="sec-tag">Step 5</span>A settings page to point at the table
+
+The subsystem needs to know *which* data table to read. A **developer settings** class adds a page to **Project Settings**, saved in `Config/DefaultGame.ini`, so nobody hard-codes an asset path:
+
+<Code file="QuestSettings.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DeveloperSettings.h"
+#include "QuestSettings.generated.h"
+
+class UDataTable;
+
+// Project Settings > Game > Quests
+UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Quests"))
+class MYGAME_API UQuestSettings : public UDeveloperSettings
+{
+    GENERATED_BODY()
+
+public:
+    // The table of every quest in the game.
+    UPROPERTY(Config, EditAnywhere, Category = "Quests", meta = (RequiredAssetDataTags = "RowStructure=/Script/MyGame.QuestRow"))
+    TSoftObjectPtr<UDataTable> QuestTable;
+
+    // Quests every new game starts with.
+    UPROPERTY(Config, EditAnywhere, Category = "Quests")
+    TArray<FName> StartingQuests;
+};
+```
+</Code>
+
+`RequiredAssetDataTags` limits the picker to data tables whose rows are `FQuestRow`, so nobody can choose the loot table by mistake.
+
+## <span class="sec-tag">Step 6</span>The quest subsystem
+
+<Code file="QuestSubsystem.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "QuestTypes.h"
+#include "QuestSubsystem.generated.h"
+
+class UDataTable;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnQuestChanged, const FQuestState&, State);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnQuestCompleted, FName, QuestId, int32, RewardGold);
+
+UCLASS()
+class MYGAME_API UQuestSubsystem : public UGameInstanceSubsystem
+{
+    GENERATED_BODY()
+
+public:
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void Deinitialize() override;
+
+    // Start a quest by its row name. Returns false if unknown, active or already done.
+    UFUNCTION(BlueprintCallable, Category = "Quests")
+    bool StartQuest(FName QuestId);
+
+    // Something happened, e.g. ("Wolf", 1). Every active quest that wants it moves on.
+    UFUNCTION(BlueprintCallable, Category = "Quests")
+    void AddProgress(FName TargetId, int32 Amount = 1);
+
+    UFUNCTION(BlueprintPure, Category = "Quests")
+    TArray<FQuestState> GetActiveQuests() const;
+
+    // Look up a quest's row; false if no such quest.
+    UFUNCTION(BlueprintCallable, Category = "Quests")
+    bool GetQuestInfo(FName QuestId, FQuestRow& OutRow) const;
+
+    UFUNCTION(BlueprintPure, Category = "Quests")
+    bool IsComplete(FName QuestId) const { return Completed.Contains(QuestId); }
+
+    UPROPERTY(BlueprintAssignable, Category = "Quests")
+    FOnQuestChanged OnQuestChanged;
+
+    UPROPERTY(BlueprintAssignable, Category = "Quests")
+    FOnQuestCompleted OnQuestCompleted;
+
+    UFUNCTION(BlueprintPure, Category = "Quests")
+    int32 GetGold() const { return Gold; }
+
+private:
+    UPROPERTY()
+    TObjectPtr<UDataTable> Table;      // hard reference once loaded: keep it alive
+
+    UPROPERTY()
+    TArray<FQuestState> Active;
+
+    UPROPERTY()
+    TSet<FName> Completed;
+
+    int32 Gold = 0;
+
+    const FQuestRow* FindRow(FName QuestId) const;
+    void PreloadIcons();
+};
+```
+</Code>
+
+<Code file="QuestSubsystem.cpp" on="Source/MyGame/Private">
+```cpp
+#include "QuestSubsystem.h"
+#include "QuestSettings.h"
+#include "Engine/DataTable.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogQuests, Log, All);
+
+void UQuestSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+    Super::Initialize(Collection);
+
+    const UQuestSettings* Settings = GetDefault<UQuestSettings>();
+    Table = Settings->QuestTable.LoadSynchronous();   // small asset, loaded once at startup
+    if (!Table)
+    {
+        UE_LOG(LogQuests, Error, TEXT("No quest table set in Project Settings > Game > Quests"));
+        return;
+    }
+
+    for (const FName& Id : Settings->StartingQuests)
+    {
+        StartQuest(Id);
+    }
+    PreloadIcons();
+    UE_LOG(LogQuests, Log, TEXT("Quest subsystem ready: %d quests in table"), Table->GetRowNames().Num());
+}
+
+void UQuestSubsystem::Deinitialize()
+{
+    UE_LOG(LogQuests, Log, TEXT("Quests shutting down: %d complete, %d gold"), Completed.Num(), Gold);
+    Super::Deinitialize();
+}
+
+const FQuestRow* UQuestSubsystem::FindRow(FName QuestId) const
+{
+    static const FString Context(TEXT("UQuestSubsystem"));
+    return Table ? Table->FindRow<FQuestRow>(QuestId, Context, false) : nullptr;
+}
+
+bool UQuestSubsystem::GetQuestInfo(FName QuestId, FQuestRow& OutRow) const
+{
+    if (const FQuestRow* Row = FindRow(QuestId))
+    {
+        OutRow = *Row;
+        return true;
+    }
+    return false;
+}
+
+bool UQuestSubsystem::StartQuest(FName QuestId)
+{
+    const FQuestRow* Row = FindRow(QuestId);
+    if (!Row)
+    {
+        UE_LOG(LogQuests, Warning, TEXT("StartQuest: no quest %s"), *QuestId.ToString());
+        return false;
+    }
+    if (Completed.Contains(QuestId) || Active.ContainsByPredicate([&](const FQuestState& S) { return S.QuestId == QuestId; }))
+    {
+        return false;
+    }
+
+    FQuestState& State = Active.AddDefaulted_GetRef();
+    State.QuestId = QuestId;
+    State.Goal = Row->Goal;
+    OnQuestChanged.Broadcast(State);
+    return true;
+}
+
+void UQuestSubsystem::AddProgress(FName TargetId, int32 Amount)
+{
+    TArray<FName> JustFinished;
+
+    for (FQuestState& State : Active)
+    {
+        const FQuestRow* Row = FindRow(State.QuestId);
+        if (!Row || Row->TargetId != TargetId)
+        {
+            continue;
+        }
+        State.Progress = FMath::Min(State.Progress + Amount, State.Goal);
+        State.bComplete = State.Progress >= State.Goal;
+        OnQuestChanged.Broadcast(State);
+        if (State.bComplete)
+        {
+            JustFinished.Add(State.QuestId);
+        }
+    }
+
+    // Finish outside the loop: we're about to change Active.
+    for (const FName& Id : JustFinished)
+    {
+        Active.RemoveAll([&](const FQuestState& S) { return S.QuestId == Id; });
+        Completed.Add(Id);
+
+        const FQuestRow* Row = FindRow(Id);
+        const int32 Reward = Row ? Row->RewardGold : 0;
+        Gold += Reward;
+        OnQuestCompleted.Broadcast(Id, Reward);
+        UE_LOG(LogQuests, Log, TEXT("Completed %s (+%d gold)"), *Id.ToString(), Reward);
+
+        if (Row && !Row->NextQuest.IsNone())
+        {
+            StartQuest(Row->NextQuest);
+        }
+    }
+}
+
+TArray<FQuestState> UQuestSubsystem::GetActiveQuests() const
+{
+    return Active;
+}
+
+void UQuestSubsystem::PreloadIcons()
+{
+    // Load the icons of active quests in the background, so the quest log opens without a hitch.
+    TArray<FSoftObjectPath> Paths;
+    for (const FQuestState& State : Active)
+    {
+        const FQuestRow* Row = FindRow(State.QuestId);
+        if (Row && !Row->Icon.IsNull())
+        {
+            Paths.Add(Row->Icon.ToSoftObjectPath());
+        }
+    }
+    if (Paths.Num() > 0)
+    {
+        UAssetManager::GetStreamableManager().RequestAsyncLoad(Paths,
+            FStreamableDelegate::CreateWeakLambda(this, [Count = Paths.Num()]()
+            {
+                UE_LOG(LogQuests, Log, TEXT("Loaded %d quest icons"), Count);
+            }));
+    }
+}
+```
+</Code>
+
+Read how the pieces fit:
+
+- `Initialize` runs once, when the game instance starts, before any level's BeginPlay. It reads the settings with `GetDefault<UQuestSettings>()`, the class default object, which holds the values from the `.ini`.
+- `Table` is stored in a `UPROPERTY` so the GC keeps it once loaded; the soft pointer in settings never held it.
+- Progress is matched by **`TargetId`**, an `FName`. The wolf actor doesn't know about quests; it only says "a Wolf died".
+- Completing happens **after** the loop over `Active`, because removing from an array while range-for looping over it breaks the loop.
+- `ContainsByPredicate` and `RemoveAll` take lambdas: small one-off tests written where they're used.
+
+<Callout kind="warn" title="Subsystems and the editor">
+A game instance subsystem is created when you press **Play** and destroyed when you stop, so each play-in-editor session starts fresh. That's handy for testing, and also means quest progress isn't saved anywhere yet. Lesson 4-8 saves it with a save game.
+</Callout>
+
+## <span class="sec-tag">Step 7</span>The table
+
+<Steps title="Make DT_Quests">
+
+1. Build with the editor closed and reopen.
+2. Write this CSV in any spreadsheet or text editor and save it as `Quests.csv`. The first column, `Name`, is each row's id.
+3. Drag it into the Content Browser. In the import dialog, set **Import As** to **DataTable** and **Data Table Row Type** to **QuestRow**. Name it `DT_Quests`.
+4. Open it: one row per quest, editable in a grid. Set an **Icon** on each row (any texture).
+5. **Edit > Project Settings > Game > Quests**: set **Quest Table** to `DT_Quests`, and add `Q_Wolves` to **Starting Quests**.
+
+</Steps>
+
+<Code file="Quests.csv" on="import as DataTable, row type QuestRow">
+```text
+Name,Title,Description,TargetId,Goal,RewardGold,NextQuest,Icon
+Q_Wolves,"Pest control","Wolves have been taking sheep. Thin the pack.",Wolf,5,100,Q_Den,
+Q_Den,"The den","Find where the wolves sleep and clear it out.",DenCleared,1,250,,
+Q_Herbs,"For the healer","Bring back moonwort from the riverbank.",Herb,3,40,,
+```
+</Code>
+
+The CSV is the reason many teams prefer data tables: a writer can draft fifty quests in a spreadsheet and reimport (right-click the table > **Reimport**) without opening the editor's grid.
+
+## <span class="sec-tag">Step 8</span>Use it from Blueprints
+
+Anything can report progress. On a wolf's death (Sheet 4 builds real enemies; a crate works for now):
+
+<BP name="BP_Wolf" graph="Event Graph" rows={[
+  ['ev:Event Destroyed', 'pure:Get QuestSubsystem', 'fn:Add Progress|Target Id: Wolf|Amount: 1'],
+]} note="<b>Get QuestSubsystem</b> exists because the class derives from a subsystem base; you never create or find it yourself." />
+
+And a quick on-screen quest log, until Sheet 7 builds a real one:
+
+<BP name="BP_QuestLog" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'pure:Get QuestSubsystem', 'fn:Bind Event to On Quest Changed|Event: ShowQuest', 'fn:Bind Event to On Quest Completed|Event: ShowDone'],
+  ['ev:Custom Event ShowQuest|State', 'fn:Get Quest Info|Quest Id: State > Quest Id', 'fn:Print String|Format Text: {Title}: {Progress}/{Goal}'],
+  ['ev:Custom Event ShowDone|Quest Id|Reward Gold', 'fn:Print String|Quest complete! +{Reward} gold'],
+]} />
+
+Play, destroy five "wolves", and watch **Pest control** complete and **The den** start on its own. Then load a different level (**Open Level** node): the quest state is still there, because the subsystem belongs to the game instance, not the level.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| CSV import doesn't offer **QuestRow** | Struct doesn't derive from `FTableRowBase`, or isn't `BlueprintType`, or the editor has old code | Fix the struct; rebuild with the editor closed |
+| Import puts values in the wrong columns | CSV headers don't match property names | Header names must match the `UPROPERTY` names exactly |
+| "No quest table set" in the log | Project Settings value missing | Set it; check `DefaultGame.ini` was saved |
+| `FindRow` warns "row not found" | Typo in the id, or the `Name` column differs | Copy the row name from the table editor |
+| Quest state resets on level change | Used a world subsystem | Use `UGameInstanceSubsystem` |
+| Game hitches when the quest log opens | Icons loaded synchronously | Load them async ahead of time, as `PreloadIcons` does |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Quest progress should survive loading a new level. Which subsystem?', o:['UWorldSubsystem','UGameInstanceSubsystem','ULocalPlayerSubsystem','UEngineSubsystem'], a:1, w:'Game instance subsystems live from launch to quit, across levels.'},
+  {q:'What must a data table\'s row struct derive from?', o:['UObject','FTableRowBase','UDataAsset','AActor'], a:1, w:'Rows are USTRUCTs deriving from FTableRowBase.'},
+  {q:'Why make a quest\'s icon a TSoftObjectPtr?', o:['It\'s faster to read','So 200 icons don\'t load the moment the table loads','Soft pointers can\'t be null','Data tables require it'], a:1, w:'Soft references hold a path; the asset loads only when asked.'},
+  {q:'How does a Blueprint get your subsystem?', o:['Spawn it','Get All Actors Of Class','The automatic "Get QuestSubsystem" node','Cast the game mode'], a:2, w:'Unreal generates a getter node for each subsystem class.'},
+  {q:'Weapons with meshes, sounds, ability lists and per-weapon logic: data assets or one data table?', o:['Data table','Data assets','Neither: hard-code them','A CSV only'], a:1, w:'Few, rich things suit data assets; many simple rows suit tables.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A world subsystem for spawn points
+
+Write a `UWorldSubsystem` that keeps a list of spawn-point actors (they register themselves in BeginPlay) and returns a random one. Why a world subsystem here?
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+UCLASS()
+class MYGAME_API USpawnPointSubsystem : public UWorldSubsystem
+{
+    GENERATED_BODY()
+public:
+    void Register(AActor* Point) { Points.AddUnique(Point); }
+    void Unregister(AActor* Point) { Points.Remove(Point); }
+
+    UFUNCTION(BlueprintCallable, Category = "Spawning")
+    AActor* GetRandomPoint() const
+    {
+        return Points.Num() > 0 ? Points[FMath::RandRange(0, Points.Num() - 1)].Get() : nullptr;
+    }
+
+private:
+    UPROPERTY() TArray<TObjectPtr<AActor>> Points;
+};
+```
+
+A spawn-point actor calls `GetWorld()->GetSubsystem<USpawnPointSubsystem>()->Register(this)` in BeginPlay and `Unregister` in EndPlay. Spawn points belong to one level, so the list should be thrown away and rebuilt with the level, which is exactly a world subsystem's lifetime. A game instance subsystem would keep pointers to the old level's actors.
+</details>
+
+### 2. A weapon data asset
+
+Sketch a `UPrimaryDataAsset` for weapons with a display name, damage, a soft mesh reference and a soft sound, and say how the Asset Manager finds all of them.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+UCLASS(BlueprintType)
+class MYGAME_API UWeaponData : public UPrimaryDataAsset
+{
+    GENERATED_BODY()
+public:
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly) FText DisplayName;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly) float Damage = 20.f;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly) TSoftObjectPtr<UStaticMesh> Mesh;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly) TSoftObjectPtr<USoundBase> FireSound;
+
+    virtual FPrimaryAssetId GetPrimaryAssetId() const override
+    {
+        return FPrimaryAssetId(TEXT("Weapon"), GetFName());
+    }
+};
+```
+
+Make `DA_Pistol`, `DA_Shotgun` from it (right-click > **Miscellaneous > Data Asset**). In **Project Settings > Game > Asset Manager > Primary Asset Types to Scan**, add type `Weapon`, base class `WeaponData`, directory `/Game/Weapons`. Then `UAssetManager::Get().GetPrimaryAssetIdList(FPrimaryAssetType("Weapon"), Ids)` lists them all without anything referencing them, and `LoadPrimaryAsset` loads one in the background. Lesson 3-6's `AWeaponBase` could take a `UWeaponData*` instead of its own stat properties.
+</details>
+
+### 3. Abandon a quest
+
+Add `AbandonQuest(FName)` that removes an active quest without completing it, broadcasts a change, and allows starting it again later.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+UFUNCTION(BlueprintCallable, Category = "Quests")
+bool AbandonQuest(FName QuestId)
+{
+    const int32 Index = Active.IndexOfByPredicate([&](const FQuestState& S) { return S.QuestId == QuestId; });
+    if (Index == INDEX_NONE)
+    {
+        return false;
+    }
+    FQuestState Gone = Active[Index];
+    Active.RemoveAt(Index);
+    Gone.Progress = 0;
+    Gone.bComplete = false;
+    OnQuestChanged.Broadcast(Gone);   // UI hears "progress 0, not complete" and removes it
+    return true;
+}
+```
+
+Because it isn't added to `Completed`, `StartQuest` accepts it again. A dedicated `OnQuestAbandoned` delegate would be clearer for the UI than reusing `OnQuestChanged`; either works.
+</details>

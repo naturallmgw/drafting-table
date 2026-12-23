@@ -1,0 +1,364 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Setting up C++ and your first class"
+sheet: c
+module: c1
+meta: about 2 hours (most of it installing) · after Sheet 2 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "Unreal is written in C++, and so is the heaviest part of most Unreal games. You'll install a code editor, add C++ to the project you've been building, and look at every file Unreal makes for you: the .uproject, the Build.cs and Target.cs files, and the module they describe. Then you'll write a spinning actor whose speed shows in the Details panel, compile it two ways, and learn to read the errors when it doesn't build."
+video: nnSYK2fCAYE
+videoNote: "A recent walk-through of the same setup: installing the tools, adding a first actor class from the editor and compiling it. Watch it alongside this lesson, or after, to see each step on screen."
+more:
+  - rXe1EeDXdRk
+next:
+  href: lessons/reflection/
+  label: "Next: reflection, UCLASS and UPROPERTY"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>What a C++ project is made of
+
+<Fig name="c1-project" wide caption="Left: the files of a C++ project. You edit the <b>.uproject</b>, the <b>Build.cs</b> and your classes; <b>Binaries</b> and <b>Intermediate</b> are rebuilt from them. Right: a header goes through the <b>Unreal Header Tool</b>, then the compiler, and ends up as a .dll the editor loads." />
+
+A Blueprint-only project is just assets. Add C++ and three things appear:
+
+| Thing | What it is |
+|---|---|
+| **A module** | A folder of C++ under `Source/` that compiles into one library. Your game starts with one module, named after the project (`MyGame`). Big games split into several. |
+| **`MyGame.Build.cs`** | A small C# file that tells Unreal's build tool which *other* modules yours uses: `Engine`, `EnhancedInput`, `UMG` and so on. |
+| **`*.Target.cs`** | Describe *what* to build: the game itself, or the editor with your module inside. You rarely touch them. |
+
+Unreal's build tool (**UnrealBuildTool**, UBT) reads these C# files, runs the **Unreal Header Tool** (UHT) over your headers, and then calls the real C++ compiler. You never run UBT by hand: the editor and your IDE call it for you.
+
+<Callout kind="core" title="If you've never written C++">
+This sheet teaches Unreal's dialect of C++: its macros, types and memory rules. It assumes the language itself (classes, pointers, references, headers and `.cpp` files). The panel at the end of each lesson links to the matching lessons on Stack & Heap, the C/C++ course. Lesson 1 there explains what a compiler and linker do, which is exactly what you'll watch happen here.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Install a code editor
+
+Unreal works with two main IDEs on Windows. Either is fine; pick one.
+
+<Steps title="Option A: Visual Studio (Windows, free Community edition)">
+
+1. Download **Visual Studio Community** from Microsoft. Use the version Epic lists for your engine release on the **Setting Up Visual Studio** page of the Unreal documentation; a newer Visual Studio than your engine expects can fail to build.
+2. In the installer, tick the workload **Game development with C++**.
+3. On the right, under that workload, also tick **Unreal Engine installer** support and **Unreal Engine Test Adapter** if listed, plus a **Windows 10 or 11 SDK**.
+4. Tick **.NET desktop development** too: UnrealBuildTool is a .NET program.
+5. Install (several gigabytes), then restart the PC.
+
+</Steps>
+
+<Steps title="Option B: JetBrains Rider (Windows, Mac, Linux)">
+
+1. Install **Rider**. It's free for non-commercial use; check JetBrains' licence page for what counts.
+2. On Windows you still need Visual Studio's compiler, or the **Build Tools for Visual Studio** with the C++ workload and a Windows SDK, because Rider uses Microsoft's compiler.
+3. In Unreal, **Edit > Editor Preferences > General > Source Code**: set **Source Code Editor** to **Rider Uproject**.
+
+</Steps>
+
+On a Mac, Unreal uses **Xcode** (from the App Store) as its compiler, with Xcode or Rider as the editor. On Linux, Rider or VS Code with the clang toolchain Epic ships.
+
+<Callout kind="tip" title="Check before you start">
+In the editor, **Edit > Editor Preferences > General > Source Code** should name your IDE. If the list is empty, the editor didn't find it: re-run the Visual Studio installer and check the workload, then restart Unreal.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Add C++ to your project
+
+Open the project from Sheets 1 and 2. It's a Blueprint project, and adding the first C++ class turns it into a C++ project.
+
+<Steps title="Add your first class">
+
+1. **Tools > New C++ Class**.
+2. Pick **Actor** as the parent class and press **Next**.
+3. Name it `Spinner`. Leave the class type **Public** so its header goes in `Public/` and its `.cpp` in `Private/`. The path shows `Source/MyGame/` (your project's name).
+4. Press **Create Class**. Unreal writes the files, generates IDE project files, compiles the new module and opens your IDE. The first compile takes a few minutes.
+5. If it asks to rebuild modules or reopen, say yes.
+
+</Steps>
+
+Your project folder now has `Source/`, a `.sln` (Visual Studio) solution, and `Binaries/` and `Intermediate/`. **Never edit Binaries or Intermediate**: they're rebuilt, and deleting them (with the editor closed) is the standard fix for a build that's confused.
+
+<Callout kind="warn" title="Commit the right files">
+In Git, keep `Source/`, `Config/`, `Content/` and the `.uproject`. Ignore `Binaries/`, `Intermediate/`, `Saved/`, `DerivedDataCache/` and the generated `.sln`. Lesson 1-1's `.gitignore` already does this.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Read the files Unreal made
+
+Open `MyGame.uproject` in a text editor. It's JSON:
+
+<Code file="MyGame.uproject" on="the project folder">
+```json
+{
+    "FileVersion": 3,
+    "EngineAssociation": "5.6",
+    "Category": "",
+    "Description": "",
+    "Modules": [
+        {
+            "Name": "MyGame",
+            "Type": "Runtime",
+            "LoadingPhase": "Default"
+        }
+    ],
+    "Plugins": [
+        { "Name": "ModelingToolsEditorMode", "Enabled": true, "TargetAllowList": [ "Editor" ] }
+    ]
+}
+```
+</Code>
+
+`EngineAssociation` is the engine version (yours shows whichever you installed), and `Modules` lists your C++ module. Plugins you enable in the editor are written here too.
+
+Now `Source/MyGame/MyGame.Build.cs`:
+
+<Code file="MyGame.Build.cs" on="Source/MyGame">
+```csharp
+using UnrealBuildTool;
+
+public class MyGame : ModuleRules
+{
+    public MyGame(ReadOnlyTargetRules Target) : base(Target)
+    {
+        PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+
+        // Modules whose headers your public headers include.
+        PublicDependencyModuleNames.AddRange(new string[] {
+            "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput"
+        });
+
+        // Modules only your .cpp files use.
+        PrivateDependencyModuleNames.AddRange(new string[] { });
+    }
+}
+```
+</Code>
+
+This is the file you'll edit most. Every time a lesson uses a new part of the engine (`"UMG"` for widgets, `"AIModule"` for AI, `"Niagara"` for effects), it's added here. If you forget, the compiler finds the headers but the **linker** fails with "unresolved external symbol": the code exists, but your module never asked to link with it.
+
+<Callout kind="unity" title="Coming from Unity?">
+A module is like a Unity **Assembly Definition**, and `Build.cs` is its list of references. Unity compiles your scripts every time you save; Unreal compiles C++ when you ask, either from the IDE or with Live Coding, and keeps Blueprints separate.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>Write the spinner
+
+Replace the generated files with these. The header declares the class; the `.cpp` defines what it does.
+
+<Code file="Spinner.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Spinner.generated.h"   // always the last include
+
+UCLASS()
+class MYGAME_API ASpinner : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ASpinner();
+    virtual void Tick(float DeltaSeconds) override;
+
+protected:
+    UPROPERTY(VisibleAnywhere, Category = "Spinner")
+    TObjectPtr<UStaticMeshComponent> Mesh;
+
+    // Degrees per second around each axis. Editable per placed spinner.
+    UPROPERTY(EditAnywhere, Category = "Spinner")
+    FRotator RotationRate = FRotator(0.f, 90.f, 0.f);
+
+    UPROPERTY(EditAnywhere, Category = "Spinner")
+    bool bSpinning = true;
+};
+```
+</Code>
+
+<Code file="Spinner.cpp" on="Source/MyGame/Private">
+```cpp
+#include "Spinner.h"
+#include "Components/StaticMeshComponent.h"
+
+ASpinner::ASpinner()
+{
+    // Actors don't tick unless they ask to.
+    PrimaryActorTick.bCanEverTick = true;
+
+    Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
+    SetRootComponent(Mesh);
+}
+
+void ASpinner::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+
+    if (bSpinning)
+    {
+        // Rate is per second; multiply by the frame time so speed doesn't depend on frame rate.
+        AddActorLocalRotation(RotationRate * DeltaSeconds);
+    }
+}
+```
+</Code>
+
+Read it line by line, because every Unreal class looks like this:
+
+- `MYGAME_API` exports the class from your module so other modules can use it. UBT defines it from your module's name.
+- `Spinner.generated.h` is written by the Header Tool. It must be the **last** include in the header.
+- `UCLASS()`, `GENERATED_BODY()` and `UPROPERTY()` are **reflection** macros: they tell the engine about the class and its fields. The next lesson is all about them.
+- `A` in `ASpinner` is a naming rule, not decoration: `A` for actors, `U` for other UObjects, `F` for plain structs, `T` for templates, `E` for enums, `I` for interfaces, `b` for bools. The Header Tool *requires* the prefix for UCLASS types.
+- `TObjectPtr<T>` is how a class holds a pointer to another engine object. Lesson 3-5 explains why it's not a raw `T*`.
+- `Super::Tick` calls the parent's version first. Forget it in `BeginPlay` and some engine features quietly stop working.
+
+<Callout kind="core" title="DeltaSeconds">
+Frames don't take the same time. Multiplying a per-second rate by `DeltaSeconds` (the time since the last frame) gives the same speed at 30 and at 144 frames per second. It's the same idea as Blueprint's **Get World Delta Seconds** in lesson 2-4.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Compile: two ways
+
+<Steps title="Way 1: Live Coding, editor open">
+
+1. Save both files.
+2. In the editor, press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F11</kbd>, or the **Compile** button at the bottom right of the level editor.
+3. A Live Coding window shows the compiler's output. "Patch applied" means success.
+
+</Steps>
+
+<Steps title="Way 2: build from the IDE, editor closed">
+
+1. Close the Unreal editor.
+2. In Visual Studio, set the configuration to **Development Editor** and the platform to **Win64**. Right-click your project (`MyGame`, not `UE5`) and **Build**. In Rider, pick the same configuration and **Build Startup Project**.
+3. Press **F5** (Debug) to build and launch the editor with the debugger attached, or just reopen the `.uproject`.
+
+</Steps>
+
+Live Coding is fast and fine for changing what a function *does*. When you change a class's *shape* (add a `UPROPERTY`, a new class, a constructor default, a new component), close the editor and build from the IDE. Live Coding can patch some of those, but restarting is the reliable path, and it avoids a confusing state where Blueprints still see the old layout.
+
+<Callout kind="warn" title="The old Hot Reload trap">
+Don't build from the IDE *while the editor is open* with Live Coding on. Live Coding locks the module, and the IDE build fails or produces a second copy. Either use Live Coding, or close the editor and build.
+</Callout>
+
+## <span class="sec-tag">Step 6</span>Use it
+
+<Steps title="Place a spinner">
+
+1. In the **Content Browser**, open **C++ Classes > MyGame**. `Spinner` is there.
+2. Drag it into the level. It has no mesh yet: in **Details**, select **Mesh** and pick `SM_Crate` or a starter cube.
+3. Press Play. It turns 90° a second around Z.
+4. Place a second one and set its **Rotation Rate** to `(45, 0, 180)` and its scale to 0.5. Each placed actor keeps its own values: that's `EditAnywhere`.
+5. Right-click `Spinner` in the Content Browser and **Create Blueprint class based on Spinner**, named `BP_Spinner`. Set the mesh once in its defaults, and every `BP_Spinner` you place already has it.
+
+</Steps>
+
+Step 5 is the habit most Unreal teams follow: **logic in a C++ class, assets and tuning in a Blueprint child of it**. Hard-coding asset paths in C++ breaks when someone moves a file; a Blueprint keeps the reference safe. Lesson 3-6 is built on this.
+
+## <span class="sec-tag">Step 7</span>Reading compiler errors
+
+You will break the build many times. Unreal's error output is long, so read it this way:
+
+1. **Find the first error.** Later errors are often caused by the first. In Visual Studio, use the **Output** window, not just the Error List, which can show stale IntelliSense guesses.
+2. **Read the file and line.** `Spinner.cpp(22): error C2065` points straight at it.
+3. **Decide which tool complained**: UHT, the compiler, or the linker. Each fails for different reasons.
+
+| You see something like | Who | Usual cause |
+|---|---|---|
+| `error C2065: 'RotatonRate': undeclared identifier` | Compiler | A typo, or a missing `#include` |
+| `error C2039: 'Foo' is not a member of 'AActor'` | Compiler | Wrong function name, or the engine renamed it in your version |
+| `unresolved external symbol ... UEnhancedInputComponent` | Linker | Module missing from `Build.cs` |
+| A message that the `.generated.h` must be the last include | UHT | An `#include` was added below it |
+| A complaint about a type being invalid for a `UPROPERTY` | UHT | Reflection doesn't support that type (raw `std::vector`, for example) |
+| "The following modules are missing or built with a different engine version" | Editor at launch | The C++ wasn't built for this engine: say **Yes** to rebuild |
+
+<Callout kind="tip" title="Red squiggles that aren't errors">
+IntelliSense in Visual Studio often underlines Unreal macros and generated code in red even when everything compiles. Trust the **build output**, not the squiggles. Rider understands Unreal's macros better and has fewer false alarms.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| **New C++ Class** says no compiler found | IDE workload missing | Re-run the Visual Studio installer, add **Game development with C++** and a Windows SDK |
+| Class doesn't show in **C++ Classes** | Build failed, or the folder filter hides it | Check the Live Coding output; in the Content Browser settings tick **Show C++ Classes** |
+| Spinner doesn't move | `bCanEverTick` not set, or the constructor change was Live Coded | Set it in the constructor; close the editor and build from the IDE |
+| New property doesn't show in Details | Live Coding didn't re-reflect the class | Rebuild with the editor closed |
+| Weird errors after an engine update | Stale build files | Close the editor, delete `Binaries` and `Intermediate`, right-click the `.uproject` > **Generate Visual Studio project files**, build |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which file lists the other engine modules your C++ uses?', o:['MyGame.uproject','MyGame.Build.cs','MyGame.Target.cs','DefaultEngine.ini'], a:1, w:'Build.cs holds the module\'s public and private dependencies.'},
+  {q:'Your code compiles but the link fails with "unresolved external symbol" for a UMG class. Most likely fix?', o:['Add an #include','Add "UMG" to the dependencies in Build.cs','Delete Saved/','Rename the class'], a:1, w:'The compiler found the header; the linker needs your module to depend on the module that holds the code.'},
+  {q:'Where must Spinner.generated.h go?', o:['First include','In the .cpp only','Last include of the header','Anywhere'], a:2, w:'The Header Tool requires the generated header to be the last include.'},
+  {q:'You added a new UPROPERTY. What\'s the safest way to see it in the editor?', o:['Live Coding','Close the editor and build from the IDE','Restart Windows','Save the level'], a:1, w:'Changes to a class\'s shape are reliably picked up by a full build with the editor closed.'},
+  {q:'Why multiply RotationRate by DeltaSeconds?', o:['To make it faster','So speed is the same at any frame rate','Because Tick needs it','To convert degrees to radians'], a:1, w:'DeltaSeconds is the frame time; rate × time gives a frame-rate-independent change.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Spin and bob
+
+Add a gentle up-and-down bob to the spinner: an editable `BobHeight` (centimetres) and `BobSpeed` (cycles per second).
+
+<details>
+<summary>Show a solution</summary>
+
+Add to the header, under the other properties:
+
+```cpp
+UPROPERTY(EditAnywhere, Category = "Spinner") float BobHeight = 20.f;
+UPROPERTY(EditAnywhere, Category = "Spinner") float BobSpeed = 0.5f;
+
+float RunningTime = 0.f;
+FVector StartLocation;
+
+virtual void BeginPlay() override;
+```
+
+and in the `.cpp`:
+
+```cpp
+void ASpinner::BeginPlay()
+{
+    Super::BeginPlay();
+    StartLocation = GetActorLocation();
+}
+
+// at the end of Tick:
+RunningTime += DeltaSeconds;
+const float Offset = BobHeight * FMath::Sin(RunningTime * BobSpeed * 2.f * PI);
+SetActorLocation(StartLocation + FVector(0.f, 0.f, Offset));
+```
+
+Storing the start location in `BeginPlay`, not the constructor, matters: in the constructor the actor hasn't been placed yet. `RunningTime` and `StartLocation` aren't `UPROPERTY`s because nobody needs to edit or save them.
+</details>
+
+### 2. Add a module
+
+Lesson 1-6's drone needs Enhanced Input. Write the line of `Build.cs` you'd change, and say what goes wrong if you skip it.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `"EnhancedInput"` to the public dependencies:
+
+```csharp
+PublicDependencyModuleNames.AddRange(new string[] {
+    "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput"
+});
+```
+
+New projects made from a template usually include it already. Without it, `#include "EnhancedInputComponent.h"` may not even be found by the compiler (the module's include paths come from the dependency list), and if it is, the linker fails on every Enhanced Input function you call. After editing `Build.cs`, regenerate project files (right-click the `.uproject`) so the IDE sees the new include paths.
+</details>
+
+### 3. Diagnose the build
+
+A classmate pastes: `Spinner.h: error: ... include found after .generated.h file`. Then 40 more errors. What do they fix, and why ignore the other 40 for now?
+
+<details>
+<summary>Show a solution</summary>
+
+They added an `#include` below `#include "Spinner.generated.h"`. Move it above, so the generated header is last. That error comes from the **Unreal Header Tool**, which runs before the compiler; when UHT fails, the generated code isn't written, so the compiler then reports dozens of errors about missing `StaticClass`, `Super` and so on. Fix the first error, rebuild, and most of the rest disappear.
+</details>

@@ -1,0 +1,445 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Reflection: UCLASS, UPROPERTY and UFUNCTION"
+sheet: c
+module: c2
+meta: about 90 minutes · after lesson 3-1 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "Plain C++ can't look at itself while it runs: a program doesn't know its classes' names or fields. Unreal adds that with reflection, and it's why your C++ shows up in the Details panel, in Blueprints, in save files and over the network. You'll learn what the Unreal Header Tool does, the specifiers you'll type every day, and how USTRUCT and UENUM work, by building a turret whose every setting is tunable in the editor."
+video: ZgE9VEpMUPU
+videoNote: "A crash course in UCLASS, USTRUCT, UENUM and UINTERFACE, the four kinds of reflected type. This lesson covers the first three and adds the property and function specifiers; interfaces come in lesson 3-7."
+more:
+  - -t3bQVFgU28
+next:
+  href: lessons/cpp-actors/
+  label: "Next: actors and components in C++"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Macros the engine can read
+
+<Fig name="c2-reflection" wide caption="The <b>Unreal Header Tool</b> reads your header before the compiler does. For each marked class, property and function it writes code that describes it. The editor, Blueprints, saving, the garbage collector and networking all read that description. Anything without a macro is invisible to them." />
+
+Before compiling, UBT runs the **Unreal Header Tool** over every header in your module. It looks for the macros and writes a `.generated.h` and a `.gen.cpp` with tables like "class `ATurret` has a `float` named `FireRate`, at this offset, in category Turret, editable". At runtime those tables let the engine:
+
+- show and save properties in the **Details** panel and in assets
+- let **Blueprints** read properties, call functions and subclass the class
+- let the **garbage collector** follow pointers between objects (lesson 3-5)
+- **replicate** marked properties to other players (Sheet 9)
+- find a class **by name**, for example when a level file says "spawn a `BP_Turret` here"
+
+The macros themselves expand to nothing for the compiler. They're notes for UHT, written in C++ syntax.
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity does this with C# attributes and .NET reflection: a `public` field or `[SerializeField]` appears in the Inspector. In Unreal nothing is shown or saved unless it has `UPROPERTY`, and how it's shown is controlled by specifiers inside the macro, a bit like `[Range]`, `[Header]` and `[Tooltip]` rolled into one.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>The class macro
+
+<Code file="Example.h" on="for reading, not adding" check="skip">
+```cpp
+UCLASS(Blueprintable, BlueprintType, meta = (DisplayName = "Turret"))
+class MYGAME_API ATurret : public AActor
+{
+    GENERATED_BODY()
+    // ...
+};
+```
+</Code>
+
+- `UCLASS(...)` marks the class for UHT. Common specifiers: **Blueprintable** (Blueprints may subclass it; actors are by default), **BlueprintType** (usable as a variable type in Blueprints), **Abstract** (can't be placed or spawned directly, only its children), **NotBlueprintable**, **Config=Game** (properties marked `Config` are read from an `.ini`).
+- `GENERATED_BODY()` is where UHT's generated code is pasted. It must be the first line in the class body. It also declares `Super` (your parent class) and `ThisClass`.
+- The class must derive from `UObject` (directly or through `AActor`, `UActorComponent` and so on) and use the right prefix: `A` for actors, `U` for other objects.
+
+## <span class="sec-tag">Step 2</span>Property specifiers
+
+Each `UPROPERTY` answers three questions: **where can it be edited**, **what can Blueprints do with it**, and **how is it shown**.
+
+| Specifier | Edit on the Blueprint asset (defaults) | Edit on a placed actor | Notes |
+|---|---|---|---|
+| `EditAnywhere` | yes | yes | The usual choice for tuning values |
+| `EditDefaultsOnly` | yes | no | Same for every instance, e.g. a weapon's damage |
+| `EditInstanceOnly` | no | yes | Per-placement, e.g. which door this switch opens |
+| `VisibleAnywhere` | shown | shown | Read-only; used for component pointers |
+| `VisibleDefaultsOnly` / `VisibleInstanceOnly` | | | Read-only versions of the two above |
+
+| For Blueprints | Means |
+|---|---|
+| `BlueprintReadWrite` | Get and Set nodes |
+| `BlueprintReadOnly` | Get node only |
+| (neither) | Blueprints can't see it, even if the Details panel can |
+
+And the rest you'll meet often:
+
+| Specifier | Effect |
+|---|---|
+| `Category = "Turret\|Aim"` | Groups it in Details; the bar makes a sub-category |
+| `meta = (ClampMin = "0", ClampMax = "90")` | Hard limits on what can be typed |
+| `meta = (UIMin = "0", UIMax = "10")` | Slider range, but typing outside is allowed |
+| `meta = (EditCondition = "bUseLaser")` | Greyed out unless that bool is true |
+| `meta = (Units = "cm")` | Shows a unit, e.g. "1500 cm" |
+| `meta = (AllowPrivateAccess = "true")` | Lets Blueprints see a `private` property |
+| `Transient` | Never saved; reset on load |
+| `SaveGame` | Included when a save game serialises this object (lesson 4-8) |
+| `Replicated` | Copied from server to clients (lesson 9-2) |
+
+<Callout kind="tip" title="Tooltips for free">
+A `//` comment on the line above a `UPROPERTY` or `UFUNCTION` becomes its tooltip in the editor and in Blueprints. Write one sentence for every editable property; your future self and your designers will hover over them.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>USTRUCT and UENUM
+
+Group related settings in a **struct**, and give fixed choices an **enum**. Both need their own macros to be reflected.
+
+- A `USTRUCT(BlueprintType)` is a plain value type with `UPROPERTY` fields. It's prefixed `F`, it's **not** garbage-collected, and it's copied when assigned. Blueprints get **Make** and **Break** nodes for it.
+- A `UENUM(BlueprintType)` must be an `enum class` with an underlying type of `uint8` to be usable in Blueprints. `UMETA(DisplayName = "...")` sets the text shown in dropdowns.
+
+## <span class="sec-tag">Step 4</span>Function specifiers
+
+| Specifier | Blueprint node | Use for |
+|---|---|---|
+| `BlueprintCallable` | Blue node with exec pins | Things that *do* something: Fire, Reload, Open |
+| `BlueprintPure` | Green node, no exec pins | Questions with no side effects: GetAmmo, IsInRange. Mark the function `const` too |
+| `CallInEditor` | A button in the Details panel | Editor tools: "Test fire", "Randomise" |
+| `Exec` | A console command (on some classes, like the player controller and cheat manager) | Debug cheats |
+| `BlueprintImplementableEvent`, `BlueprintNativeEvent` | Events Blueprints implement | Lesson 3-6 |
+
+Add `Category` to functions too, so they're grouped in the Blueprint search menu.
+
+## <span class="sec-tag">Step 5</span>Build the turret
+
+Add a new C++ class **Actor** named `Turret` (**Tools > New C++ Class**), and replace its files.
+
+<Code file="Turret.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Turret.generated.h"
+
+class UArrowComponent;
+
+UENUM(BlueprintType)
+enum class ETurretMode : uint8
+{
+    Idle    UMETA(DisplayName = "Idle"),
+    Sweep   UMETA(DisplayName = "Sweep back and forth"),
+    Track   UMETA(DisplayName = "Track the player")
+};
+
+// All the tuning for one turret, grouped so a Blueprint can pass it around as one value.
+USTRUCT(BlueprintType)
+struct FTurretSettings
+{
+    GENERATED_BODY()
+
+    // How far the turret can see and shoot.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "100", Units = "cm"))
+    float Range = 1500.f;
+
+    // Shots per second.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "0.1", ClampMax = "20"))
+    float FireRate = 2.f;
+
+    // Degrees per second the head can turn.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "1"))
+    float TurnSpeed = 90.f;
+
+    // Draw a laser line toward the target.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    bool bUseLaser = true;
+
+    // Laser colour; only used with the laser on.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (EditCondition = "bUseLaser"))
+    FColor LaserColor = FColor::Red;
+};
+
+UCLASS()
+class MYGAME_API ATurret : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ATurret();
+    virtual void Tick(float DeltaSeconds) override;
+
+    // Fire one shot from the muzzle, if anything is in range.
+    UFUNCTION(BlueprintCallable, Category = "Turret")
+    void Fire();
+
+    // Is this location within range of the turret?
+    UFUNCTION(BlueprintPure, Category = "Turret")
+    bool IsInRange(const FVector& Location) const;
+
+    // A button in the Details panel: fire once, even in the editor.
+    UFUNCTION(CallInEditor, Category = "Turret")
+    void TestFire();
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere, Category = "Turret")
+    TObjectPtr<UStaticMeshComponent> Base;
+
+    UPROPERTY(VisibleAnywhere, Category = "Turret")
+    TObjectPtr<UStaticMeshComponent> Head;
+
+    UPROPERTY(VisibleAnywhere, Category = "Turret")
+    TObjectPtr<UArrowComponent> Muzzle;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret")
+    ETurretMode Mode = ETurretMode::Track;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Turret")
+    FTurretSettings Settings;
+
+    // Counted at runtime; shown but not editable, and never saved.
+    UPROPERTY(VisibleInstanceOnly, Transient, BlueprintReadOnly, Category = "Turret|Debug")
+    int32 ShotsFired = 0;
+
+private:
+    float SweepTime = 0.f;
+    float TimeSinceShot = 0.f;
+    FRotator ComputeAim(float DeltaSeconds);
+};
+```
+</Code>
+
+<Code file="Turret.cpp" on="Source/MyGame/Private">
+```cpp
+#include "Turret.h"
+#include "Components/ArrowComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetMathLibrary.h"
+#include "DrawDebugHelpers.h"
+
+ATurret::ATurret()
+{
+    PrimaryActorTick.bCanEverTick = true;
+
+    Base = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Base"));
+    SetRootComponent(Base);
+
+    Head = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Head"));
+    Head->SetupAttachment(Base);
+    Head->SetRelativeLocation(FVector(0.f, 0.f, 120.f));
+
+    Muzzle = CreateDefaultSubobject<UArrowComponent>(TEXT("Muzzle"));
+    Muzzle->SetupAttachment(Head);
+    Muzzle->SetRelativeLocation(FVector(80.f, 0.f, 0.f));
+}
+
+void ATurret::BeginPlay()
+{
+    Super::BeginPlay();
+    ShotsFired = 0;
+}
+
+FRotator ATurret::ComputeAim(float DeltaSeconds)
+{
+    const FRotator Current = Head->GetComponentRotation();
+
+    if (Mode == ETurretMode::Sweep)
+    {
+        SweepTime += DeltaSeconds;
+        const float Yaw = GetActorRotation().Yaw + 60.f * FMath::Sin(SweepTime);
+        return FRotator(0.f, Yaw, 0.f);
+    }
+    if (Mode == ETurretMode::Track)
+    {
+        const APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
+        if (Player && IsInRange(Player->GetActorLocation()))
+        {
+            const FRotator Want = UKismetMathLibrary::FindLookAtRotation(
+                Head->GetComponentLocation(), Player->GetActorLocation());
+            // Turn toward the player at no more than TurnSpeed degrees a second.
+            return FMath::RInterpConstantTo(Current, Want, DeltaSeconds, Settings.TurnSpeed);
+        }
+    }
+    return Current;
+}
+
+void ATurret::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (Mode == ETurretMode::Idle) return;
+
+    Head->SetWorldRotation(ComputeAim(DeltaSeconds));
+
+    TimeSinceShot += DeltaSeconds;
+    if (TimeSinceShot >= 1.f / Settings.FireRate)
+    {
+        TimeSinceShot = 0.f;
+        Fire();
+    }
+}
+
+bool ATurret::IsInRange(const FVector& Location) const
+{
+    return FVector::Dist(GetActorLocation(), Location) <= Settings.Range;
+}
+
+void ATurret::Fire()
+{
+    const FVector Start = Muzzle->GetComponentLocation();
+    const FVector End = Start + Muzzle->GetForwardVector() * Settings.Range;
+
+    FHitResult Hit;
+    FCollisionQueryParams Params;
+    Params.AddIgnoredActor(this);
+    const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
+
+    if (Settings.bUseLaser)
+    {
+        DrawDebugLine(GetWorld(), Start, bHit ? Hit.ImpactPoint : End, Settings.LaserColor, false, 0.1f, 0, 2.f);
+    }
+    ++ShotsFired;
+}
+
+void ATurret::TestFire()
+{
+    Fire();
+}
+```
+</Code>
+
+Close the editor, build from the IDE, and reopen. Drag **Turret** into the level, give **Base** a cylinder and **Head** a cube, and look at **Details**: a **Turret** category with Mode as a dropdown, Settings as an expandable struct, Range showing "cm", Laser Color greyed out until Use Laser is ticked, and a **Test Fire** button.
+
+<Callout kind="unreal" title="Try every specifier">
+Select the placed turret and try typing a Range of 10: it snaps to 100 (`ClampMin`). Untick **Use Laser**: Laser Color greys out (`EditCondition`). Press Play and look at **Shots Fired** under **Turret > Debug**: it counts up while playing, and after stopping, it's back to 0 because it's `Transient`.
+</Callout>
+
+## <span class="sec-tag">Step 6</span>Use it from a Blueprint
+
+Make `BP_Turret` from the C++ class (right-click it > **Create Blueprint class based on Turret**). In its Event Graph, search for **Fire** and **Is In Range**: they're there, grouped under **Turret**. `IsInRange` is green because it's `BlueprintPure`.
+
+<BP name="BP_Turret" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Set Settings|Settings: Make TurretSettings', 'pure:Make TurretSettings|Range: 2500|Fire Rate: 5|Turn Speed: 180|Use Laser: true'],
+  ['ev:Event ActorBeginOverlap|Other Actor', 'pure:Is In Range|Location: Other Actor > Get Actor Location', 'flow:Branch|Condition', 'fn:Fire'],
+]} note="The struct gets <b>Make</b> and <b>Break</b> nodes because it's a <b>BlueprintType</b> USTRUCT, and you can <b>Set</b> it because it's <b>BlueprintReadWrite</b>." />
+
+## <span class="sec-tag">Step 7</span>Reacting to edits in the editor
+
+Sometimes changing a property should change something else right away: resize a range sphere, recolour a mesh. Override `PostEditChangeProperty`, which runs after any property is edited in Details. It only exists in editor builds, so wrap it:
+
+<Code file="TurretEditorExample.cpp" on="for reading" check="skip">
+```cpp
+#if WITH_EDITOR
+void ATurret::PostEditChangeProperty(FPropertyChangedEvent& Event)
+{
+    Super::PostEditChangeProperty(Event);
+
+    if (Event.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(ATurret, Settings))
+    {
+        // e.g. resize a sphere that shows the range
+    }
+}
+#endif
+```
+</Code>
+
+`GET_MEMBER_NAME_CHECKED` turns a member into its name and fails to compile if you mistype it. For many cases, `OnConstruction` (the C++ twin of the Construction Script from lesson 2-1) is simpler and also runs when the actor is moved.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Property doesn't show in Details | No `Edit…` or `Visible…` specifier, or the change was Live Coded | Add the specifier; rebuild with the editor closed |
+| Property shows, but no Get node in Blueprints | No `BlueprintReadOnly`/`ReadWrite`, or it's `private` | Add the specifier; add `AllowPrivateAccess` if it must stay private |
+| UHT error about an enum in Blueprints | Not an `enum class : uint8` | Change its underlying type |
+| UHT error "unrecognised type" on a property | Type isn't reflectable (`std::vector`, raw `int`, a non-USTRUCT struct) | Use `TArray`, `int32`, or add `USTRUCT` |
+| Settings reset every time I reopen | Property is `Transient` | Remove `Transient` |
+| Edited a placed actor, then changed the C++ default, but the placed one kept the old value | Values edited per instance override the class default | That's by design: right-click the property > **Reset to Default** |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does the Unreal Header Tool do?', o:['Compiles your .cpp files','Reads the macros in headers and writes code describing your types','Packages the game','Formats your code'], a:1, w:'UHT generates the reflection data; the compiler then builds everything together.'},
+  {q:'A weapon\'s damage should be the same for every placed copy but tunable on the Blueprint. Which specifier?', o:['EditAnywhere','EditInstanceOnly','EditDefaultsOnly','VisibleAnywhere'], a:2, w:'EditDefaultsOnly allows editing on the class defaults only.'},
+  {q:'Which function should be BlueprintPure?', o:['Reload()','GetAmmoCount() const','Fire()','OpenDoor()'], a:1, w:'Pure functions answer questions without side effects, and get no exec pins.'},
+  {q:'What\'s needed for a C++ enum to appear as a Blueprint dropdown?', o:['Nothing','UENUM(BlueprintType) on an enum class with uint8 underlying type','A USTRUCT','Making it public'], a:1, w:'Blueprints support reflected uint8 enum classes.'},
+  {q:'A comment directly above a UPROPERTY becomes…', o:['Ignored','Its tooltip','Its category','A compile error'], a:1, w:'UHT copies the comment as the tooltip.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Ammo with a limit
+
+Give the turret a magazine: `MagazineSize` (editable on defaults only, 1 to 100), `Ammo` (visible while playing, not saved), and a `Reload()` Blueprints can call. `Fire` should do nothing when empty.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+// Turret.h, in the class
+UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Turret|Ammo", meta = (ClampMin = "1", ClampMax = "100"))
+int32 MagazineSize = 30;
+
+UPROPERTY(VisibleInstanceOnly, Transient, BlueprintReadOnly, Category = "Turret|Ammo")
+int32 Ammo = 0;
+
+UFUNCTION(BlueprintCallable, Category = "Turret|Ammo")
+void Reload() { Ammo = MagazineSize; }
+```
+
+Call `Reload()` at the end of `BeginPlay`, and at the top of `Fire`:
+
+```cpp
+if (Ammo <= 0) return;
+--Ammo;
+```
+
+`EditDefaultsOnly` keeps all turrets of one type equal; `Transient` makes sure a saved level never stores a half-empty magazine.
+</details>
+
+### 2. Pick the specifier
+
+For each, choose the property specifiers: (a) which door this lever opens, set per lever in the level; (b) a mesh component; (c) a health value a Blueprint UI needs to read but never set; (d) the number of enemies killed this session.
+
+<details>
+<summary>Show a solution</summary>
+
+- (a) `UPROPERTY(EditInstanceOnly, Category = "Lever") TObjectPtr<ADoor> TargetDoor;` Per placement, and the eyedropper in Details picks a door in the level.
+- (b) `UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> Mesh;` Components are created in C++; Visible still lets you edit *their* properties.
+- (c) `UPROPERTY(VisibleAnywhere, BlueprintReadOnly) float Health;` The UI binds to a Get node; only C++ changes it.
+- (d) `UPROPERTY(Transient, BlueprintReadOnly) int32 Kills;` or not a property at all if no Blueprint needs it. Transient because it's session data, not level data.
+</details>
+
+### 3. A struct for a wave
+
+Write a `USTRUCT` `FEnemyWave` with an enemy class, a count, and a delay before it starts, and an editable `TArray` of them on a spawner actor.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+USTRUCT(BlueprintType)
+struct FEnemyWave
+{
+    GENERATED_BODY()
+
+    // What to spawn.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite)
+    TSubclassOf<AActor> EnemyClass;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "1"))
+    int32 Count = 5;
+
+    // Seconds to wait after the previous wave.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "0", Units = "s"))
+    float Delay = 3.f;
+};
+
+// on the spawner:
+UPROPERTY(EditAnywhere, Category = "Waves")
+TArray<FEnemyWave> Waves;
+```
+
+In Details this shows as a list you can add to, each element expanding into the three fields, and the enemy class field is a dropdown of actor classes. `TSubclassOf<AActor>` limits the dropdown to actors; `TSubclassOf<AEnemyBase>` would limit it further.
+</details>

@@ -13,6 +13,7 @@
 #include <memory>
 #include <functional>
 #include <initializer_list>
+#include <algorithm>
 #include <type_traits>
 #include <utility>
 
@@ -127,6 +128,9 @@ public:
     bool operator!=(const FName& o) const { return S != o.S; }
     bool operator<(const FName& o) const { return S < o.S; }
     bool IsNone() const { return S.empty(); }
+    bool LexicalLess(const FName& o) const { return S < o.S; }
+    bool FastLess(const FName& o) const { return S < o.S; }
+    int32 Compare(const FName& o) const { return S.compare(o.S); }
 };
 #define NAME_None FName()
 inline uint32 GetTypeHash(const FName& n) { return (uint32)std::hash<std::string>{}(n.S); }
@@ -159,6 +163,9 @@ public:
     int32 Add(const T& x) { V.push_back(x); return Num() - 1; }
     int32 Add(T&& x) { V.push_back(std::move(x)); return Num() - 1; }
     template <typename... A> int32 Emplace(A&&... a) { V.emplace_back(std::forward<A>(a)...); return Num() - 1; }
+    int32 AddDefaulted(int32 n = 1) { V.resize(V.size() + n); return Num() - n; }
+    T& AddDefaulted_GetRef() { V.emplace_back(); return V.back(); }
+    template <typename... A> T& Emplace_GetRef(A&&... a) { V.emplace_back(std::forward<A>(a)...); return V.back(); }
     int32 AddUnique(const T& x);
     void Append(const TArray& o) { V.insert(V.end(), o.V.begin(), o.V.end()); }
     void Insert(const T& x, int32 i);
@@ -166,7 +173,7 @@ public:
     int32 RemoveSingle(const T& x);
     void RemoveAt(int32 i, int32 n = 1, bool Shrink = true);
     void RemoveAtSwap(int32 i, int32 n = 1, bool Shrink = true);
-    template <typename P> int32 RemoveAll(P p);
+    template <typename P> int32 RemoveAll(P p) { auto n = V.size(); V.erase(std::remove_if(V.begin(), V.end(), p), V.end()); return (int32)(n - V.size()); }
     void Empty(int32 Slack = 0) { V.clear(); }
     void Reset(int32 n = 0) { V.clear(); }
     void Reserve(int32 n) { V.reserve(n); }
@@ -175,15 +182,15 @@ public:
     bool Contains(const T& x) const;
     int32 Find(const T& x) const;
     bool Find(const T& x, int32& Index) const;
-    template <typename P> T* FindByPredicate(P p);
-    template <typename P> const T* FindByPredicate(P p) const;
-    template <typename P> TArray FilterByPredicate(P p) const;
-    template <typename P> int32 IndexOfByPredicate(P p) const;
-    template <typename P> bool ContainsByPredicate(P p) const;
+    template <typename P> T* FindByPredicate(P p) { for (auto& x : V) if (p(x)) return &x; return nullptr; }
+    template <typename P> const T* FindByPredicate(P p) const { for (auto& x : V) if (p(x)) return &x; return nullptr; }
+    template <typename P> TArray FilterByPredicate(P p) const { TArray o; for (auto& x : V) if (p(x)) o.V.push_back(x); return o; }
+    template <typename P> int32 IndexOfByPredicate(P p) const { for (size_t i = 0; i < V.size(); ++i) if (p(V[i])) return (int32)i; return -1; }
+    template <typename P> bool ContainsByPredicate(P p) const { for (auto& x : V) if (p(x)) return true; return false; }
     template <typename K> T* FindByKey(const K& k);
     void Sort();
-    template <typename P> void Sort(P p);
-    template <typename P> void StableSort(P p);
+    template <typename P> void Sort(P p) { std::sort(V.begin(), V.end(), p); }
+    template <typename P> void StableSort(P p) { std::stable_sort(V.begin(), V.end(), p); }
     void Swap(int32 a, int32 b);
     T Pop(bool Shrink = true);
     void Push(const T& x) { V.push_back(x); }
@@ -238,7 +245,7 @@ template <typename T> class TSet {
 public:
     std::set<T> S;
     int32 Num() const { return (int32)S.size(); }
-    void Add(const T& x) { S.insert(x); }
+    void Add(const T& x, bool* bIsAlreadyInSet = nullptr) { bool n = S.insert(x).second; if (bIsAlreadyInSet) *bIsAlreadyInSet = !n; }
     bool Contains(const T& x) const { return S.count(x) > 0; }
     int32 Remove(const T& x) { return (int32)S.erase(x); }
     void Empty() { S.clear(); }
@@ -374,7 +381,7 @@ struct FMath {
     static FRotator Lerp(const FRotator& a, const FRotator& b, float t);
     static FRotator RLerp(const FRotator& a, const FRotator& b, float t, bool Shortest);
     template <typename T> static T Max3(T a, T b, T c) { return Max(Max(a, b), c); }
-    static float FRand(); static float FRandRange(float a, float b); static double FRandRange(double a, double b); static int32 RandRange(int32 a, int32 b); static int32 RandHelper(int32 n); static bool RandBool();
+    static float FRand(); static float FRandRange(float a, float b); static double FRandRange(double a, double b); static int32 RandRange(int32 a, int32 b); static int32 RandHelper(int32 n); static int32 Rand(); static bool RandBool();
     static FVector VRand(); static FVector VRandCone(const FVector& Dir, float HalfAngleRad);
     static float Sqrt(float v); static double Sqrt(double v); static float InvSqrt(float v);
     static float Sin(float v); static float Cos(float v); static double Sin(double v); static double Cos(double v); static float Tan(float v); static float Atan2(float y, float x); static double Atan2(double y, double x); static float Acos(float v); static double Acos(double v);
@@ -469,6 +476,7 @@ public:
     void Reset() { P = nullptr; } TWeakObjectPtr& operator=(T* p) { P = p; return *this; }
 };
 template <typename T> uint32 GetTypeHash(const TWeakObjectPtr<T>& p) { return (uint32)(uintptr_t)p.P; }
+template <typename T> class TStrongObjectPtr { public: T* P = nullptr; TStrongObjectPtr() {} explicit TStrongObjectPtr(T* p) : P(p) {} T* Get() const { return P; } T* operator->() const { return P; } explicit operator bool() const { return P != nullptr; } void Reset(T* p = nullptr) { P = p; } bool IsValid() const { return P != nullptr; } };
 struct FSoftObjectPath { FSoftObjectPath() {} FSoftObjectPath(const FString& s); FString ToString() const; bool IsValid() const; UObject* TryLoad() const; UObject* ResolveObject() const; };
 template <typename T> class TSoftObjectPtr { public: TSoftObjectPtr() {} TSoftObjectPtr(T* p); T* Get() const; T* LoadSynchronous() const; bool IsNull() const; bool IsValid() const; bool IsPending() const; FSoftObjectPath ToSoftObjectPath() const; FString ToString() const; };
 template <typename T> class TSoftClassPtr { public: TSoftClassPtr() {} UClass* Get() const; UClass* LoadSynchronous() const; bool IsNull() const; FSoftObjectPath ToSoftObjectPath() const; };
@@ -510,14 +518,14 @@ public:
     template <typename U> void BindUObject(U* o, R (U::*f)(A...));
     template <typename U> void BindUObject(U* o, R (U::*f)(A...) const);
     template <typename U> void BindUFunction(U* o, FName f);
-    template <typename L> void BindLambda(L l);
-    template <typename L> void BindWeakLambda(UObject* o, L l);
+    template <typename L> void BindLambda(L) {}
+    template <typename L> void BindWeakLambda(UObject*, L) {}
     template <typename F> void BindStatic(F f);
     template <typename U> void BindSP(U* o, R (U::*f)(A...));
     template <typename U> static TDelegate CreateUObject(U* o, R (U::*f)(A...));
     template <typename U> static TDelegate CreateUObject(U* o, R (U::*f)(A...) const);
-    template <typename L> static TDelegate CreateLambda(L l);
-    template <typename L> static TDelegate CreateWeakLambda(UObject* o, L l);
+    template <typename L> static TDelegate CreateLambda(L) { return TDelegate(); }
+    template <typename L> static TDelegate CreateWeakLambda(UObject*, L) { return TDelegate(); }
     template <typename U> static TDelegate CreateUFunction(U* o, FName f);
     bool IsBound() const; R Execute(A... a) const; bool ExecuteIfBound(A... a) const; void Unbind();
 };
@@ -526,8 +534,8 @@ template <typename... A> class TMulticastDelegate<void(A...)> {
 public:
     template <typename U> FDelegateHandle AddUObject(U* o, void (U::*f)(A...));
     template <typename U> FDelegateHandle AddUObject(U* o, void (U::*f)(A...) const);
-    template <typename L> FDelegateHandle AddLambda(L l);
-    template <typename L> FDelegateHandle AddWeakLambda(UObject* o, L l);
+    template <typename L> FDelegateHandle AddLambda(L) { return FDelegateHandle(); }
+    template <typename L> FDelegateHandle AddWeakLambda(UObject*, L) { return FDelegateHandle(); }
     template <typename U> FDelegateHandle AddUFunction(U* o, FName f);
     FDelegateHandle Add(const TDelegate<void(A...)>& d);
     template <typename F> FDelegateHandle AddStatic(F f);
