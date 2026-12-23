@@ -22,7 +22,7 @@ import Quiz from '../../components/Quiz.astro';
 
 ## <span class="sec-tag">The picture</span>Talking without knowing
 
-<Fig name="c7-delegates" wide caption="The plate <b>broadcasts</b> when it's pressed. Whatever bound to it gets called: a C++ door through a dynamic delegate, a C++ lamp through a native one, a Blueprint alarm through an event. The plate holds a list of functions, not a list of door and lamp types." />
+<Fig name="c7-delegates" wide caption="When its state changes, the plate <b>broadcasts</b> to whatever bound to it (a C++ lamp through a native delegate, a Blueprint alarm through a dynamic one) and calls the <b>Activatable</b> interface on its targets, such as a door. It holds a list of functions and a list of actors, never a door or lamp type." />
 
 You met the Blueprint versions in lesson 2-3: **event dispatchers** and **Blueprint interfaces**. C++ has the same two ideas, plus tags:
 

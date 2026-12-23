@@ -19,5 +19,6 @@ for i, (t, s, col) in enumerate(steps):
     y = 56 + i * 82
     f.box(X, y, 330, 54, t, col=col, sub=s, size=13)
     if i: f.arrow(X + 165, y - 28, X + 165, y - 2, stroke='ink')
-f.note(X + 4, 400, 'Live Coding (Ctrl+Alt+F11) patches the .dll while the editor runs', size=13)
+f.note(X + 4, 386, 'Live Coding (Ctrl+Alt+F11) patches', size=13)
+f.note(X + 4, 406, 'the .dll while the editor runs', size=13)
 f.save('c1-project')
