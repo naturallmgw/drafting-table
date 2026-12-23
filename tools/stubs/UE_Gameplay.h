@@ -55,7 +55,7 @@ public:
     TSubclassOf<AController> AIControllerClass; EAutoPossessAI AutoPossessAI = EAutoPossessAI::PlacedInWorld; int AutoPossessPlayer = 0;
     virtual void SetupPlayerInputComponent(UInputComponent* Input); virtual void PossessedBy(AController* C); virtual void UnPossessed(); virtual void OnRep_PlayerState(); virtual void OnRep_Controller(); virtual void NotifyControllerChanged(); virtual void PawnClientRestart(); virtual void Restart();
     AController* GetController() const; template <typename T> T* GetController() const; APlayerState* GetPlayerState() const; template <typename T> T* GetPlayerState() const;
-    bool IsLocallyControlled() const; bool IsPlayerControlled() const; bool IsBotControlled() const;
+    bool IsLocallyControlled() const; bool IsPlayerControlled() const; virtual void DetachFromControllerPendingDestroy(); bool IsBotControlled() const;
     FRotator GetControlRotation() const; FRotator GetBaseAimRotation() const; virtual FVector GetPawnViewLocation() const;
     void AddMovementInput(FVector Dir, float Scale = 1.f, bool bForce = false); void AddControllerYawInput(float V); void AddControllerPitchInput(float V); void AddControllerRollInput(float V);
     virtual UPawnMovementComponent* GetMovementComponent() const; FVector GetLastMovementInputVector() const; FVector GetPendingMovementInputVector() const; void SpawnDefaultController();

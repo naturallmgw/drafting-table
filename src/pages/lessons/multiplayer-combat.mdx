@@ -1,0 +1,681 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "A multiplayer character, gun and health"
+sheet: m
+module: m3
+meta: about 4 hours · after 9-2 · 8 C++ files · 5-question quiz · 3 exercises
+lede: "Now the real thing: two players who can shoot each other over the network. The shooter sees their muzzle flash instantly, the server does the trace and applies the damage, health replicates to everyone, a death turns into a ragdoll on every screen, the killer's score goes up, and the dead player respawns three seconds later. You'll also see where cheaters would attack this and how the server stops them."
+video: FR81TqmZd-4
+videoNote: "Pitchfork Academy builds a full multiplayer third-person shooter in Blueprints: replicated shooting, damage and respawning. Same ideas as this lesson, in Blueprint form."
+buildsOn:
+  - third-person-character
+next:
+  href: lessons/sessions-servers/
+  label: "Next: sessions, listen and dedicated servers"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The plan</span>Who does what in one shot
+
+<Fig name="m3-combat" wide caption="The shooter plays the <b>muzzle flash at once</b> (so firing feels instant even with 100 ms of ping) and sends <b>ServerFire</b>. The server checks it, traces, applies damage. <b>Health replicates</b> to everyone; an unreliable <b>Multicast</b> shows the shot to the other players, skipping the shooter, who already saw theirs." />
+
+| Piece | Runs where | Why |
+|---|---|---|
+| Input, muzzle flash, recoil | Owning client | Instant feedback |
+| Fire-rate check, ammo, trace, damage | Server | Cheaters can't change it |
+| Health, dead flag | Server → everyone (replicated) | It's state |
+| Tracer and impact for others | Multicast, unreliable | Cosmetic, one-off |
+| Kill score, respawn | GameMode (server) | Rules |
+| Ragdoll on death | Every machine, from `OnRep` | Looks, computed locally |
+
+## <span class="sec-tag">Step 1</span>Health that replicates
+
+A network version of the Health component from 4-5: the server owns the numbers, everyone gets told.
+
+<Code file="NetHealthComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "NetHealthComponent.generated.h"
+
+class UDamageType;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnNetHealthChanged, float, Health, float, MaxHealth);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnNetDeadChanged, bool, bDead);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnNetDied, AActor*, DeadActor, AController*, Killer);
+
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UNetHealthComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UNetHealthComponent();
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+    UFUNCTION(BlueprintPure, Category = "Health") float GetHealth() const { return Health; }
+    UFUNCTION(BlueprintPure, Category = "Health") float GetMaxHealth() const { return MaxHealth; }
+    UFUNCTION(BlueprintPure, Category = "Health") bool IsDead() const { return bDead; }
+
+    // Every machine: health bars, hit flashes.
+    UPROPERTY(BlueprintAssignable, Category = "Health") FOnNetHealthChanged OnHealthChanged;
+    // Every machine: ragdoll, hide the gun.
+    UPROPERTY(BlueprintAssignable, Category = "Health") FOnNetDeadChanged OnDeadChanged;
+    // Server only: scoring and respawning.
+    UPROPERTY(BlueprintAssignable, Category = "Health") FOnNetDied OnDied;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditAnywhere, Category = "Health", meta = (ClampMin = "1"))
+    float MaxHealth = 100.f;
+
+    UPROPERTY(ReplicatedUsing = OnRep_Health, VisibleInstanceOnly, Category = "Health")
+    float Health = 100.f;
+
+    UPROPERTY(ReplicatedUsing = OnRep_Dead, VisibleInstanceOnly, Category = "Health")
+    bool bDead = false;
+
+    UFUNCTION() void OnRep_Health();
+    UFUNCTION() void OnRep_Dead();
+
+private:
+    UFUNCTION()
+    void HandleAnyDamage(AActor* DamagedActor, float Damage, const UDamageType* DamageType,
+                         AController* InstigatedBy, AActor* DamageCauser);
+};
+```
+</Code>
+
+<Code file="NetHealthComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "NetHealthComponent.h"
+#include "Net/UnrealNetwork.h"
+#include "GameFramework/Actor.h"
+
+UNetHealthComponent::UNetHealthComponent()
+{
+    SetIsReplicatedByDefault(true);
+}
+
+void UNetHealthComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(UNetHealthComponent, Health);
+    DOREPLIFETIME(UNetHealthComponent, bDead);
+}
+
+void UNetHealthComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    if (GetOwner()->HasAuthority())
+    {
+        Health = MaxHealth;
+        // Damage is only ever applied on the server, so only the server listens.
+        GetOwner()->OnTakeAnyDamage.AddDynamic(this, &UNetHealthComponent::HandleAnyDamage);
+    }
+}
+
+void UNetHealthComponent::HandleAnyDamage(AActor* DamagedActor, float Damage, const UDamageType* DamageType,
+                                          AController* InstigatedBy, AActor* DamageCauser)
+{
+    if (bDead || Damage <= 0.f)
+    {
+        return;
+    }
+    Health = FMath::Max(0.f, Health - Damage);
+    OnRep_Health();                   // the server (host) reacts too
+    if (Health <= 0.f)
+    {
+        bDead = true;
+        OnRep_Dead();
+        OnDied.Broadcast(GetOwner(), InstigatedBy);
+    }
+}
+
+void UNetHealthComponent::OnRep_Health()
+{
+    OnHealthChanged.Broadcast(Health, MaxHealth);
+}
+
+void UNetHealthComponent::OnRep_Dead()
+{
+    OnDeadChanged.Broadcast(bDead);
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 2</span>A rifle the server trusts
+
+<Code file="NetRifle.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "NetRifle.generated.h"
+
+class USkeletalMeshComponent;
+class UNiagaraSystem;
+class USoundBase;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnAmmoChanged, int32, Ammo);
+
+UCLASS()
+class MYGAME_API ANetRifle : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ANetRifle();
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+    // Call on the owning player's machine when Fire is pressed.
+    void Fire();
+    void Reload();
+
+    UFUNCTION(BlueprintPure, Category = "Rifle") int32 GetAmmo() const { return Ammo; }
+    UPROPERTY(BlueprintAssignable, Category = "Rifle") FOnAmmoChanged OnAmmoChanged;
+
+protected:
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USkeletalMeshComponent> Mesh;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle") float Damage = 20.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle", meta = (Units = "cm")) float Range = 10000.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle", meta = (Units = "s")) float FireInterval = 0.15f;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle") int32 MagSize = 30;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle") FName MuzzleSocket = TEXT("Muzzle");
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|FX") TObjectPtr<UNiagaraSystem> MuzzleFX;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|FX") TObjectPtr<UNiagaraSystem> ImpactFX;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|FX") TObjectPtr<USoundBase> FireSound;
+
+    // Only the owner needs its ammo count (COND_OwnerOnly).
+    UPROPERTY(ReplicatedUsing = OnRep_Ammo)
+    int32 Ammo = 30;
+
+    UFUNCTION() void OnRep_Ammo();
+
+    // Quantized vectors: fewer bytes per shot (positions to 0.1 cm, directions to a unit vector).
+    UFUNCTION(Server, Reliable)
+    void ServerFire(FVector_NetQuantize Start, FVector_NetQuantizeNormal Dir);
+
+    UFUNCTION(Server, Reliable)
+    void ServerReload();
+
+    UFUNCTION(NetMulticast, Unreliable)
+    void MulticastShotFX(FVector_NetQuantize Impact, bool bHit);
+
+private:
+    double LastLocalShot = -1.0;
+    double LastServerShot = -1.0;
+
+    bool IsOwnedLocally() const;
+    void PlayMuzzle();
+};
+```
+</Code>
+
+<Code file="NetRifle.cpp" on="Source/MyGame/Private">
+```cpp
+#include "NetRifle.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/Controller.h"
+#include "Kismet/GameplayStatics.h"
+#include "NiagaraFunctionLibrary.h"
+#include "Net/UnrealNetwork.h"
+#include "Engine/World.h"
+
+ANetRifle::ANetRifle()
+{
+    bReplicates = true;
+    Mesh = CreateDefaultSubobject<USkeletalMeshComponent>("Mesh");
+    Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    SetRootComponent(Mesh);
+}
+
+void ANetRifle::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME_CONDITION(ANetRifle, Ammo, COND_OwnerOnly);
+}
+
+bool ANetRifle::IsOwnedLocally() const
+{
+    const APawn* Pawn = Cast<APawn>(GetOwner());
+    return Pawn && Pawn->IsLocallyControlled();
+}
+
+void ANetRifle::Fire()
+{
+    APawn* Pawn = Cast<APawn>(GetOwner());
+    if (!IsOwnedLocally() || !Pawn->GetController())
+    {
+        return;
+    }
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (Now - LastLocalShot < FireInterval || Ammo <= 0)
+    {
+        return;
+    }
+    LastLocalShot = Now;
+
+    FVector ViewLoc; FRotator ViewRot;
+    Pawn->GetController()->GetPlayerViewPoint(ViewLoc, ViewRot);
+    PlayMuzzle();                                   // predicted: no waiting for the server
+    ServerFire(ViewLoc, ViewRot.Vector());          // on the host this just runs right here
+}
+
+void ANetRifle::ServerFire_Implementation(FVector_NetQuantize Start, FVector_NetQuantizeNormal Dir)
+{
+    APawn* Pawn = Cast<APawn>(GetOwner());
+    if (!Pawn)
+    {
+        return;
+    }
+    // 1. Rate: allow a little slack, because lag can bunch two shots together.
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (Now - LastServerShot < FireInterval * 0.75 || Ammo <= 0)
+    {
+        return;
+    }
+    // 2. The camera can't be far from the shooter (third-person boom included).
+    if (FVector::Dist(Start, Pawn->GetActorLocation()) > 800.f)
+    {
+        return;
+    }
+    LastServerShot = Now;
+    --Ammo;
+    OnRep_Ammo();
+
+    // 3. The server's own trace decides what was hit.
+    FHitResult Hit;
+    FCollisionQueryParams Params(TEXT("NetRifle"), true, Pawn);
+    Params.AddIgnoredActor(this);
+    const FVector End = Start + Dir * Range;
+    const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
+    if (bHit && Hit.GetActor())
+    {
+        UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Damage, Dir, Hit, Pawn->GetController(), this,
+                                           UDamageType::StaticClass());
+    }
+    MulticastShotFX(bHit ? FVector(Hit.ImpactPoint) : End, bHit);
+}
+
+void ANetRifle::MulticastShotFX_Implementation(FVector_NetQuantize Impact, bool bHit)
+{
+    if (GetNetMode() == NM_DedicatedServer)
+    {
+        return;                                     // no screen, no effects
+    }
+    if (!IsOwnedLocally())
+    {
+        PlayMuzzle();                               // the shooter already played theirs
+    }
+    if (bHit && ImpactFX)
+    {
+        UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, ImpactFX, Impact);
+    }
+}
+
+void ANetRifle::PlayMuzzle()
+{
+    const FVector Muzzle = Mesh->GetSocketLocation(MuzzleSocket);
+    if (MuzzleFX)
+    {
+        UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, MuzzleFX, Muzzle, GetActorRotation());
+    }
+    if (FireSound)
+    {
+        UGameplayStatics::PlaySoundAtLocation(this, FireSound, Muzzle);
+    }
+}
+
+void ANetRifle::Reload()
+{
+    if (IsOwnedLocally())
+    {
+        ServerReload();
+    }
+}
+
+void ANetRifle::ServerReload_Implementation()
+{
+    Ammo = MagSize;
+    OnRep_Ammo();
+}
+
+void ANetRifle::OnRep_Ammo()
+{
+    OnAmmoChanged.Broadcast(Ammo);
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 3</span>The character holds it together
+
+<Code file="NetShooter.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "HeroCharacter.h"
+#include "NetShooter.generated.h"
+
+class ANetRifle;
+class UNetHealthComponent;
+class UInputAction;
+
+// The third-person hero from 4-2, ready for multiplayer.
+UCLASS()
+class MYGAME_API ANetShooter : public AHeroCharacter
+{
+    GENERATED_BODY()
+
+public:
+    ANetShooter();
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+    virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+
+    UFUNCTION(BlueprintPure, Category = "Shooter") ANetRifle* GetRifle() const { return Rifle; }
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Shooter")
+    TObjectPtr<UNetHealthComponent> Health;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Shooter") TSubclassOf<ANetRifle> RifleClass;
+    UPROPERTY(EditDefaultsOnly, Category = "Shooter") FName HandSocket = TEXT("hand_r_weapon");
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> FireAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> ReloadAction;
+
+    // Spawned by the server; the pointer replicates so clients know which rifle is ours.
+    UPROPERTY(ReplicatedUsing = OnRep_Rifle)
+    TObjectPtr<ANetRifle> Rifle;
+
+    UFUNCTION() void OnRep_Rifle();
+
+private:
+    void Fire();
+    void Reload();
+    void AttachRifle();
+
+    UFUNCTION() void HandleDeadChanged(bool bDead);
+    UFUNCTION() void HandleDied(AActor* DeadActor, AController* Killer);
+};
+```
+</Code>
+
+<Code file="NetShooter.cpp" on="Source/MyGame/Private">
+```cpp
+#include "NetShooter.h"
+#include "NetRifle.h"
+#include "NetHealthComponent.h"
+#include "ArenaGameMode.h"
+#include "EnhancedInputComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "Net/UnrealNetwork.h"
+#include "Engine/World.h"
+
+ANetShooter::ANetShooter()
+{
+    Health = CreateDefaultSubobject<UNetHealthComponent>("Health");
+}
+
+void ANetShooter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(ANetShooter, Rifle);
+}
+
+void ANetShooter::BeginPlay()
+{
+    Super::BeginPlay();
+    Health->OnDeadChanged.AddDynamic(this, &ANetShooter::HandleDeadChanged);
+
+    if (HasAuthority())
+    {
+        Health->OnDied.AddDynamic(this, &ANetShooter::HandleDied);
+        if (RifleClass)
+        {
+            FActorSpawnParameters Params;
+            Params.Owner = this;            // ownership chain: rifle → pawn → controller → connection
+            Params.Instigator = this;
+            Rifle = GetWorld()->SpawnActor<ANetRifle>(RifleClass, GetActorTransform(), Params);
+            AttachRifle();
+        }
+    }
+}
+
+void ANetShooter::OnRep_Rifle()
+{
+    AttachRifle();
+}
+
+void ANetShooter::AttachRifle()
+{
+    if (Rifle)
+    {
+        Rifle->AttachToComponent(GetMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, HandSocket);
+    }
+}
+
+void ANetShooter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+    Super::SetupPlayerInputComponent(PlayerInputComponent);
+    UEnhancedInputComponent* Input = CastChecked<UEnhancedInputComponent>(PlayerInputComponent);
+    Input->BindAction(FireAction, ETriggerEvent::Triggered, this, &ANetShooter::Fire);   // held = automatic
+    Input->BindAction(ReloadAction, ETriggerEvent::Started, this, &ANetShooter::Reload);
+}
+
+void ANetShooter::Fire()
+{
+    if (Rifle && !Health->IsDead())
+    {
+        Rifle->Fire();
+    }
+}
+
+void ANetShooter::Reload()
+{
+    if (Rifle && !Health->IsDead())
+    {
+        Rifle->Reload();
+    }
+}
+
+void ANetShooter::HandleDeadChanged(bool bDead)
+{
+    if (!bDead)
+    {
+        return;
+    }
+    // Runs on every machine from OnRep_Dead: each one ragdolls its own copy.
+    GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    GetCharacterMovement()->DisableMovement();
+    GetMesh()->SetCollisionProfileName(TEXT("Ragdoll"));
+    GetMesh()->SetSimulatePhysics(true);
+    if (Rifle)
+    {
+        Rifle->SetActorHiddenInGame(true);
+    }
+}
+
+void ANetShooter::HandleDied(AActor* DeadActor, AController* Killer)
+{
+    if (AArenaGameMode* GameMode = GetWorld()->GetAuthGameMode<AArenaGameMode>())
+    {
+        GameMode->PlayerKilled(this, Killer);
+    }
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 4</span>Score and respawn in the GameMode
+
+<Code file="ArenaGameMode.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/GameModeBase.h"
+#include "ArenaGameMode.generated.h"
+
+class ANetShooter;
+
+UCLASS()
+class MYGAME_API AArenaGameMode : public AGameModeBase
+{
+    GENERATED_BODY()
+
+public:
+    // Called by a shooter on the server when it dies.
+    void PlayerKilled(ANetShooter* Victim, AController* Killer);
+
+protected:
+    UPROPERTY(EditDefaultsOnly, Category = "Arena", meta = (Units = "s"))
+    float RespawnDelay = 3.f;
+
+private:
+    void Respawn(TWeakObjectPtr<AController> Controller);
+};
+```
+</Code>
+
+<Code file="ArenaGameMode.cpp" on="Source/MyGame/Private">
+```cpp
+#include "ArenaGameMode.h"
+#include "NetShooter.h"
+#include "GameFramework/PlayerState.h"
+#include "GameFramework/Controller.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
+
+void AArenaGameMode::PlayerKilled(ANetShooter* Victim, AController* Killer)
+{
+    AController* VictimController = Victim->GetController();
+
+    // PlayerState.Score is already replicated: every scoreboard can read it.
+    if (Killer && Killer != VictimController && Killer->PlayerState)
+    {
+        Killer->PlayerState->SetScore(Killer->PlayerState->GetScore() + 1.f);
+    }
+
+    // Leave the body as a ragdoll for a while; the controller is free to get a new pawn.
+    Victim->DetachFromControllerPendingDestroy();
+    Victim->SetLifeSpan(10.f);
+
+    if (VictimController)
+    {
+        FTimerHandle Handle;
+        FTimerDelegate Later = FTimerDelegate::CreateUObject(
+            this, &AArenaGameMode::Respawn, TWeakObjectPtr<AController>(VictimController));
+        GetWorldTimerManager().SetTimer(Handle, Later, RespawnDelay, false);
+    }
+}
+
+void AArenaGameMode::Respawn(TWeakObjectPtr<AController> Controller)
+{
+    if (Controller.IsValid())             // they may have left the game meanwhile
+    {
+        RestartPlayer(Controller.Get());  // picks a Player Start, spawns Default Pawn Class, possesses
+    }
+}
+```
+</Code>
+
+<Steps title="Two players, one arena">
+
+1. Build. Make `BP_NetRifle` (a rifle mesh with a **Muzzle** socket; set the FX and sound). Make `BP_NetShooter` from `NetShooter`: the same mesh, anim blueprint and input as `BP_Hero`, plus **Rifle Class** `BP_NetRifle`, **Fire Action** and **Reload Action**. Add a **hand_r_weapon** socket on the skeleton's right hand.
+2. Make `BP_ArenaGameMode` from `ArenaGameMode`: **Default Pawn Class** `BP_NetShooter`, **Game State Class** `ArenaGameState` (9-2). Set it in **World Settings**. Place 4 **Player Starts**.
+3. Play with 2 players, **Net Mode: Play As Client**, network emulation "Average". Shoot each other: the shooter's flash is instant; the hit arrives a moment later, as it would online.
+4. Kill one: both windows show the ragdoll; three seconds later a fresh character appears at a Player Start. Show `PlayerState → Score` on the HUD to see kills.
+5. Test with **3** players: the third sees the other two shooting each other, with tracers and impacts, through the Multicast.
+
+</Steps>
+
+<BP name="WBP_HUD (health)" graph="Event Graph" rows={[
+  ['ev:Event Construct', 'fn:Get Owning Player Pawn → Cast To NetShooter', 'fn:Get Health (component)', 'fn:Bind Event to On Health Changed'],
+  ['ev:On Health Changed (Health, Max)', 'fn:Divide (Health / Max)', 'fn:Health Bar → Set Percent'],
+]} note="The HUD only ever reads. It works the same on host and clients because <b>OnRep_Health</b> broadcasts everywhere. Re-bind after a respawn: the new pawn has a new component (listen for <b>On Possessed Pawn Changed</b> on the controller)." />
+
+## <span class="sec-tag">Fair play</span>What the server checks, and what it doesn't yet
+
+<Callout kind="warn" title="Never trust the client">
+Assume a cheater can send any RPC with any values. This server checks the **fire rate**, **ammo** and that the shot **starts near the shooter**, and does its own trace. It doesn't yet check that the shooter could *see* the target from their eyes (a cheat could fire from the camera around a corner), and it doesn't compensate for lag. Real shooters add **lag compensation**: the server keeps a short history of hitbox positions and rewinds them to the time the client fired, so a shot that hit on your screen hits on the server too.
+</Callout>
+
+| Lag problem | Symptom | Usual fix |
+|---|---|---|
+| Hit on my screen, miss on the server | Target had moved on the server | Server-side rewind (lag compensation) |
+| Rubber-banding when sprinting | Speed changed on the client only | Tell the server (RPC + replicated flag), or a custom movement component with saved moves |
+| Shots feel late | Waiting for the server before any feedback | Predict cosmetic feedback locally (done here) |
+| Two kills on one bullet | Client and server both applying damage | Only the server applies damage |
+
+<Callout kind="tip" title="GAS does a lot of this for you">
+The Gameplay Ability System from 4-9 was built for multiplayer: abilities predict on the client, attributes replicate, and gameplay cues are the multicast effects. For a game with many abilities, it saves writing this plumbing again and again.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Client can't shoot; host can | Rifle has no owner, so no connection for the Server RPC | `Params.Owner = this` when spawning |
+| Ammo shows 30 forever on the client | Owner not set, so COND_OwnerOnly sends to nobody | Same: set the owner |
+| Clients don't see the gun in the hand | Attached only on the server | Attach in `OnRep_Rifle` too |
+| Respawned player has no input | Possessed a pawn whose input context wasn't added | Add the mapping context in `NotifyControllerChanged` (done in 4-2) |
+| HUD stops updating after respawn | Still bound to the old pawn's component | Re-bind when the possessed pawn changes |
+| Dedicated server spends time on FX | Effects run where nobody sees them | Return early for `NM_DedicatedServer` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Who applies the damage in this design?', o:['The shooter\'s client','The victim\'s client','The server','Whoever is the host'], a:2, w:'Damage is gameplay state: server only.'},
+  {q:'Why does the shooter play the muzzle flash before the server answers?', o:['To save bandwidth','So firing feels instant despite lag (prediction)','Because the server can\'t play effects','By accident'], a:1, w:'Cosmetic feedback is predicted.'},
+  {q:'Why is MulticastShotFX unreliable?', o:['Reliable can\'t be multicast','It\'s cosmetic and frequent; losing one is fine and it must not clog the connection','It\'s faster to write','Unreliable is always better'], a:1, w:'Cosmetics go unreliable.'},
+  {q:'The rifle\'s Ammo uses COND_OwnerOnly but the client always shows 30. Most likely?', o:['DOREPLIFETIME missing','The rifle has no Owner, so it has no owning connection','Ammo should be float','OnRep is misspelt'], a:1, w:'Owner-only needs an owner.'},
+  {q:'Where should the respawn timer live?', o:['The HUD','The dead pawn','The GameMode on the server','The PlayerController on the client'], a:2, w:'Rules live in the GameMode.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Sprint without rubber-banding
+
+`AHeroCharacter` from 4-2 changes `MaxWalkSpeed` on the owning client only. Online, the server corrects you back. Fix it the simple way.
+
+<details>
+<summary>Show a solution</summary>
+
+In `ANetShooter`, add `UPROPERTY(ReplicatedUsing = OnRep_Sprinting) bool bNetSprinting;` and `UFUNCTION(Server, Reliable) void ServerSetSprinting(bool b);`. When the local player starts or stops sprinting, set the speed locally (prediction) **and** call `ServerSetSprinting`. The server sets `bNetSprinting` and the speed; `OnRep_Sprinting` sets the speed on other clients (for their animation). This mostly works; under heavy lag the first moments can still correct, because the server's moves don't yet know. The full fix is a custom Character Movement Component that puts the sprint flag into its saved moves (`FSavedMove_Character` compressed flags), so the server replays your moves with the right speed.
+</details>
+
+### 2. A kill feed
+
+Show "Mahin eliminated Ali" to every player for four seconds.
+
+<details>
+<summary>Show a solution</summary>
+
+In `AArenaGameMode::PlayerKilled`, get both names from the PlayerStates and call a **NetMulticast, Unreliable** (or Reliable, since it's rare) function on the GameState: `MulticastKillFeed(const FString& Killer, const FString& Victim)`. Its `_Implementation` broadcasts a delegate the HUD listens to, which adds a line widget that removes itself after 4 s. The GameState is the right place: it exists on every machine. Use the multicast (not a replicated array) because only people present right now need it.
+</details>
+
+### 3. Health pickups
+
+A medkit heals 50. It must work online and disappear for everyone when taken.
+
+<details>
+<summary>Show a solution</summary>
+
+A replicated actor with a sphere overlap. In the overlap handler, `if (!HasAuthority()) return;` then find the `UNetHealthComponent` on the overlapping pawn and heal it (add a server-only `Heal(float)` that clamps, sets Health and calls `OnRep_Health`). Then `Destroy()` the medkit on the server: destroying a replicated actor removes it on every client. For a respawning pickup, don't destroy: set a replicated `bAvailable` with an OnRep that hides the mesh, and a server timer that sets it back.
+</details>

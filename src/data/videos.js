@@ -84,4 +84,10 @@ export const VIDEOS = {
   SGoNF1UTD3I: { title: "Unreal Engine 5 - Muzzle Flash VFX - Niagara Tutorial", channel: "Gabriel Aguiar Prod.", handle: '@GabrielAguiarProd', length: '', checked: '2026-12-23' },
   AXGcKi66ENc: { title: "How To Make & Trigger A Simple Cutscene | Unreal Engine 5 Tutorial", channel: "Fcb Dev", handle: '@FcbDev', length: '', checked: '2026-12-23' },
   e2N0dRLHsGY: { title: "Footstep Sounds by Surface Type in Unreal Engine 5 (MetaSounds)", channel: "Tank Control Games", handle: '@tankcontrolgames', length: '', checked: '2026-12-23' },
+  JOJP0CvpB8w: { title: "Multiplayer in Unreal Engine: How to Understand Network Replication", channel: "Alex Forsythe", handle: '@AlexForsythe', length: '', checked: '2026-12-23' },
+  KiZFkoi7yRo: { title: "Unreal Engine C++ Beginner Multiplayer #1.2: \"Multicast RPC, Replicating Effects and more\"", channel: "Sneaky Kitty Game Dev", handle: '@SneakyKittyGameDev', length: '', checked: '2026-12-23' },
+  e96Ugcf_41k: { title: "Unreal Engine 5 Tutorial - Multiplayer Replications Part 2: Rep Notifies", channel: "Ryan Laley", handle: '@RyanLaley', length: '', checked: '2026-12-23' },
+  "FR81TqmZd-4": { title: "How To Make A Multiplayer Third Person Shooter Game - Unreal Engine 5 Tutorial", channel: "Pitchfork Academy", handle: '@PitchforkAcademy', length: '', checked: '2026-12-23' },
+  TsLvrziwo1U: { title: "Creating and Joining Steam Multiplayer Sessions | Unreal Engine 5 Tutorial", channel: "eelDev", handle: '@eeldev', length: '', checked: '2026-12-23' },
+  "18p5SudrFGU": { title: "Creating and Joining Multiplayer Sessions (Epic Online Services)", channel: "eelDev", handle: '@eeldev', length: '', checked: '2026-12-23' },
 };

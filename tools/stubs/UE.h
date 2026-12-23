@@ -291,7 +291,7 @@ namespace Algo {
 
 // ---------- smart pointers ----------
 template <typename T> inline void Swap(T& A, T& B) { T Tmp = static_cast<T&&>(A); A = static_cast<T&&>(B); B = static_cast<T&&>(Tmp); }
-template <typename T> class TSharedPtr { public: std::shared_ptr<T> P; TSharedPtr() {} TSharedPtr(std::shared_ptr<T> p) : P(p) {} T* operator->() const { return P.get(); } T& operator*() const { return *P; } bool IsValid() const { return (bool)P; } explicit operator bool() const { return (bool)P; } T* Get() const { return P.get(); } void Reset() { P.reset(); } };
+template <typename T> class TSharedRef; template <typename T> class TSharedPtr { public: std::shared_ptr<T> P; TSharedRef<T> ToSharedRef() const; TSharedPtr() {} TSharedPtr(std::shared_ptr<T> p) : P(p) {} T* operator->() const { return P.get(); } T& operator*() const { return *P; } bool IsValid() const { return (bool)P; } explicit operator bool() const { return (bool)P; } T* Get() const { return P.get(); } void Reset() { P.reset(); } };
 template <typename T> class TSharedRef { public: std::shared_ptr<T> P; TSharedRef(std::shared_ptr<T> p) : P(p) {} T* operator->() const { return P.get(); } T& Get() const { return *P; } operator TSharedPtr<T>() const { return TSharedPtr<T>(P); } };
 template <typename T> class TWeakPtr { public: std::weak_ptr<T> P; TWeakPtr() {} TWeakPtr(const TSharedPtr<T>& s) : P(s.P) {} TSharedPtr<T> Pin() const { return TSharedPtr<T>(P.lock()); } bool IsValid() const { return !P.expired(); } };
 template <typename T> class TUniquePtr { public: std::unique_ptr<T> P; TUniquePtr() {} TUniquePtr(std::unique_ptr<T> p) : P(std::move(p)) {} T* operator->() const { return P.get(); } T& operator*() const { return *P; } T* Get() const { return P.get(); } bool IsValid() const { return (bool)P; } explicit operator bool() const { return (bool)P; } void Reset() { P.reset(); } };
@@ -395,7 +395,7 @@ struct FMath {
     static int32 FloorToInt(double v); static int32 CeilToInt(double v); static int32 RoundToInt(double v); static int32 TruncToInt(double v);
     static float RadiansToDegrees(float r); static float DegreesToRadians(float d); static double RadiansToDegrees(double r); static double DegreesToRadians(double d);
     static bool IsNearlyEqual(float a, float b, float tol = 1e-8f); static bool IsNearlyEqual(double a, double b, double tol = 1e-8); static bool IsNearlyZero(float a, float tol = 1e-8f); static bool IsNearlyZero(double a, double tol = 1e-8);
-    static float FInterpTo(float c, float t, float dt, float speed); static double FInterpTo(double c, double t, double dt, double speed);
+    template <typename T1, typename T2 = T1, typename T3 = T2, typename T4 = T3> static auto FInterpTo(T1 c, T2 t, T3 dt, T4 speed) { return c + (t - c) * dt * speed; }
     static float FInterpConstantTo(float c, float t, float dt, float speed);
     static FVector VInterpTo(const FVector& c, const FVector& t, float dt, float speed); static FVector VInterpConstantTo(const FVector& c, const FVector& t, float dt, float speed);
     static FRotator RInterpTo(const FRotator& c, const FRotator& t, float dt, float speed); static FRotator RInterpConstantTo(const FRotator& c, const FRotator& t, float dt, float speed);
@@ -809,7 +809,7 @@ public:
     AActor();
     FActorTickFunction PrimaryActorTick;
     TObjectPtr<USceneComponent> RootComponent;
-    TArray<FName> Tags; bool bReplicates = false; bool bAlwaysRelevant = false; bool bNetLoadOnClient = true; float InitialLifeSpan = 0; float NetUpdateFrequency = 100; float MinNetUpdateFrequency = 2; float NetCullDistanceSquared = 0; bool bOnlyRelevantToOwner = false; ENetDormancy NetDormancy = ENetDormancy::DORM_Awake; bool bCanBeDamaged = true; bool bFindCameraComponentWhenViewTarget = true; bool bGenerateOverlapEventsDuringLevelStreaming = false;
+    TArray<FName> Tags; bool bReplicates = false; bool bAlwaysRelevant = false; bool bNetLoadOnClient = true; float InitialLifeSpan = 0; float NetUpdateFrequency = 100; void SetNetUpdateFrequency(float F); float GetNetUpdateFrequency() const; void SetMinNetUpdateFrequency(float F); float MinNetUpdateFrequency = 2; float NetCullDistanceSquared = 0; bool bOnlyRelevantToOwner = false; ENetDormancy NetDormancy = ENetDormancy::DORM_Awake; bool bCanBeDamaged = true; bool bFindCameraComponentWhenViewTarget = true; bool bGenerateOverlapEventsDuringLevelStreaming = false;
     FActorBeginOverlapSignature OnActorBeginOverlap; FActorEndOverlapSignature OnActorEndOverlap; FActorHitSignature OnActorHit; FTakeAnyDamageSignature OnTakeAnyDamage; FTakePointDamageSignature OnTakePointDamage; FActorDestroyedSignature OnDestroyed; FActorEndPlaySignature OnEndPlay;
     virtual void BeginPlay(); virtual void EndPlay(const EEndPlayReason::Type R); virtual void Tick(float DeltaSeconds); virtual void PostInitializeComponents(); virtual void PreInitializeComponents(); virtual void OnConstruction(const FTransform& T); virtual void PostActorCreated(); virtual void Destroyed(); virtual void Reset(); virtual void PostNetInit();
     virtual void NotifyActorBeginOverlap(AActor* Other); virtual void NotifyActorEndOverlap(AActor* Other); virtual void NotifyHit(UPrimitiveComponent* My, AActor* Other, UPrimitiveComponent* OtherComp, bool bSelfMoved, FVector HitLocation, FVector HitNormal, FVector NormalImpulse, const FHitResult& Hit);

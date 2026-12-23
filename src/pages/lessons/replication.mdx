@@ -1,0 +1,434 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Replication: properties, RepNotify and RPCs"
+sheet: m
+module: m2
+meta: about 3 hours · after 9-1 · 6 C++ files · 5-question quiz · 3 exercises
+lede: "There are only two ways information moves in Unreal multiplayer: replicated properties carry state from the server down to clients, and RPCs carry one-off calls in either direction. You'll make the door and E-to-interact from Sheet 4 work online, keep a team score in the GameState that every HUD can show, and learn when to use RepNotify, Server, Client and Multicast, reliable or not, and how to validate what clients send."
+video: e96Ugcf_41k
+videoNote: "Ryan Laley shows RepNotify in Blueprints with a clear example. The second video, from Sneaky Kitty Game Dev, does Multicast RPCs and replicated effects in C++."
+more:
+  - KiZFkoi7yRo
+buildsOn:
+  - interaction-inventory
+next:
+  href: lessons/multiplayer-combat/
+  label: "Next: a multiplayer character, gun and health"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Two channels, two directions
+
+<Fig name="m2-replication" wide caption="The client asks with a <b>Server RPC</b>. The server checks, changes <b>bOpen</b>, and the property <b>replicates</b> to every client, where <b>OnRep_Open</b> plays the animation. A player who joins later still gets the current bOpen and sees the door open." />
+
+| Tool | Direction | Late joiners get it? | Use for |
+|---|---|---|---|
+| **Replicated property** | Server → clients | Yes (it's state) | Health, door open, score, ammo |
+| **ReplicatedUsing (RepNotify)** | Server → clients, plus a function on arrival | Yes | Anything that must *react*: play an animation, update a HUD |
+| **Server RPC** | Owning client → server | n/a | "I pressed fire", "I want to open this" |
+| **Client RPC** | Server → one owning client | No | "You scored", "show this message to you" |
+| **NetMulticast RPC** | Server → everyone relevant | No | One-off effects: explosion, emote, announcer line |
+
+<Callout kind="core" title="The rule that trips everyone">
+A **Server RPC only works on an actor the calling client owns**: its PlayerController, its pawn, or components on them. A client can't call a Server RPC on a door: the call is dropped with a warning in the log. So requests go through something you own (here, a component on your pawn), and the server then acts on the door.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A door that replicates
+
+<Code file="NetDoor.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Interactable.h"
+#include "NetDoor.generated.h"
+
+class UStaticMeshComponent;
+
+UCLASS()
+class MYGAME_API ANetDoor : public AActor, public IInteractable
+{
+    GENERATED_BODY()
+
+public:
+    ANetDoor();
+    virtual void Tick(float DeltaSeconds) override;
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+    // IInteractable. Interact only does anything on the server.
+    virtual void Interact_Implementation(APawn* By) override;
+    virtual FText GetInteractPrompt_Implementation(APawn* By) const override;
+
+protected:
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USceneComponent> Root;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> Door;
+
+    UPROPERTY(EditAnywhere, Category = "Door") float OpenAngle = 95.f;
+    UPROPERTY(EditAnywhere, Category = "Door") float Speed = 6.f;
+
+    // The truth, owned by the server. Arrives on clients and calls OnRep_Open there.
+    UPROPERTY(ReplicatedUsing = OnRep_Open, VisibleInstanceOnly, Category = "Door")
+    bool bOpen = false;
+
+    UFUNCTION()
+    void OnRep_Open();
+
+private:
+    float TargetYaw = 0.f;
+};
+```
+</Code>
+
+<Code file="NetDoor.cpp" on="Source/MyGame/Private">
+```cpp
+#include "NetDoor.h"
+#include "Components/StaticMeshComponent.h"
+#include "Net/UnrealNetwork.h"
+
+ANetDoor::ANetDoor()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    bReplicates = true;
+    SetNetUpdateFrequency(10.f);     // a door changes rarely
+    Root = CreateDefaultSubobject<USceneComponent>("Root");
+    SetRootComponent(Root);
+    Door = CreateDefaultSubobject<UStaticMeshComponent>("Door");
+    Door->SetupAttachment(Root);
+}
+
+void ANetDoor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(ANetDoor, bOpen);
+}
+
+void ANetDoor::Interact_Implementation(APawn* By)
+{
+    if (!HasAuthority())
+    {
+        return;              // clients never change the door; they ask the server (see the relay below)
+    }
+    bOpen = !bOpen;
+    OnRep_Open();            // RepNotify doesn't run on the server by itself in C++: call it for the host
+}
+
+FText ANetDoor::GetInteractPrompt_Implementation(APawn* By) const
+{
+    return bOpen ? NSLOCTEXT("Door", "Close", "Close") : NSLOCTEXT("Door", "Open", "Open");
+}
+
+void ANetDoor::OnRep_Open()
+{
+    TargetYaw = bOpen ? OpenAngle : 0.f;   // every machine animates its own copy
+}
+
+void ANetDoor::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    FRotator R = Door->GetRelativeRotation();
+    R.Yaw = FMath::FInterpTo(R.Yaw, TargetYaw, DeltaSeconds, Speed);
+    Door->SetRelativeRotation(R);
+}
+```
+</Code>
+
+Notice what is **not** replicated: the door's angle. Only the one bit `bOpen` crosses the network; each machine animates the swing itself. That's the habit to build: replicate the decision, compute the looks locally.
+
+## <span class="sec-tag">Step 2</span>Ask the server through something you own
+
+The Interactor from 4-7 runs on each client and finds the focus locally. This small relay sits beside it on the pawn and sends the request up.
+
+<Code file="NetInteractRelay.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "NetInteractRelay.generated.h"
+
+// Put on the player pawn next to the Interactor. Bind the Interact input to Interact().
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UNetInteractRelay : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UNetInteractRelay();
+
+    UFUNCTION(BlueprintCallable, Category = "Interaction")
+    void Interact();
+
+protected:
+    virtual void BeginPlay() override;
+
+    // The server re-checks reach: never trust a client's word for distance.
+    UPROPERTY(EditDefaultsOnly, Category = "Interaction", meta = (Units = "cm"))
+    float MaxServerReach = 400.f;
+
+    UFUNCTION(Server, Reliable, WithValidation)
+    void ServerInteract(AActor* Target);
+
+private:
+    TWeakObjectPtr<AActor> Focus;
+
+    UFUNCTION()
+    void HandleFocus(AActor* NewFocus, FText Prompt);
+
+    void DoInteract(AActor* Target);
+};
+```
+</Code>
+
+<Code file="NetInteractRelay.cpp" on="Source/MyGame/Private">
+```cpp
+#include "NetInteractRelay.h"
+#include "InteractorComponent.h"
+#include "Interactable.h"
+#include "GameFramework/Pawn.h"
+
+UNetInteractRelay::UNetInteractRelay()
+{
+    SetIsReplicatedByDefault(true);    // a component must replicate to send or receive RPCs
+}
+
+void UNetInteractRelay::BeginPlay()
+{
+    Super::BeginPlay();
+    if (UInteractorComponent* Interactor = GetOwner()->FindComponentByClass<UInteractorComponent>())
+    {
+        Interactor->OnFocusChanged.AddDynamic(this, &UNetInteractRelay::HandleFocus);
+    }
+}
+
+void UNetInteractRelay::HandleFocus(AActor* NewFocus, FText Prompt)
+{
+    Focus = Prompt.IsEmpty() ? nullptr : NewFocus;
+}
+
+void UNetInteractRelay::Interact()
+{
+    AActor* Target = Focus.Get();
+    if (!Target)
+    {
+        return;
+    }
+    if (GetOwner()->HasAuthority())
+    {
+        DoInteract(Target);           // the listen-server host: no need to send anything
+    }
+    else
+    {
+        ServerInteract(Target);       // a client: ask. Actor pointers cross the wire as network IDs.
+    }
+}
+
+bool UNetInteractRelay::ServerInteract_Validate(AActor* Target)
+{
+    // Returning false DISCONNECTS the client. Keep it for things a real client can never send.
+    return true;
+}
+
+void UNetInteractRelay::ServerInteract_Implementation(AActor* Target)
+{
+    DoInteract(Target);
+}
+
+void UNetInteractRelay::DoInteract(AActor* Target)
+{
+    APawn* Pawn = Cast<APawn>(GetOwner());
+    if (!Pawn || !IsValid(Target) || !Target->Implements<UInteractable>())
+    {
+        return;
+    }
+    if (FVector::Dist(Pawn->GetActorLocation(), Target->GetActorLocation()) > MaxServerReach)
+    {
+        return;                       // too far: lag, or a cheat. Ignore quietly.
+    }
+    IInteractable::Execute_Interact(Target, Pawn);
+}
+```
+</Code>
+
+<Steps title="Try it">
+
+1. Build. Add **Net Interact Relay** to your player character; change the **IA_Interact** binding from *Interact With Focus* to the relay's **Interact**.
+2. Place a `BP_NetDoor` (mesh: a door, pivot at the hinge). Play with 2 players, listen server.
+3. Open it from the client window: it swings in both windows. Close it from the host: same.
+4. Open it, then start a **third** client late (or set Players to 3 and wait before walking over): its door is already open. That's state replication; a Multicast would have missed it.
+
+</Steps>
+
+## <span class="sec-tag">Step 3</span>A score everyone sees
+
+Shared match state lives in the **GameState**: it exists on every machine and replicates to all.
+
+<Code file="ArenaGameState.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/GameStateBase.h"
+#include "ArenaGameState.generated.h"
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnScoresChanged);
+
+UCLASS()
+class MYGAME_API AArenaGameState : public AGameStateBase
+{
+    GENERATED_BODY()
+
+public:
+    AArenaGameState();
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+    UFUNCTION(BlueprintPure, Category = "Score")
+    int32 GetTeamScore(int32 Team) const { return TeamScores.IsValidIndex(Team) ? TeamScores[Team] : 0; }
+
+    // Server only. Adds points and tells everyone.
+    void AddTeamScore(int32 Team, int32 Points, const FString& Why);
+
+    // HUDs bind this. Fires on every machine when the scores change.
+    UPROPERTY(BlueprintAssignable, Category = "Score")
+    FOnScoresChanged OnScoresChanged;
+
+protected:
+    UPROPERTY(ReplicatedUsing = OnRep_TeamScores)
+    TArray<int32> TeamScores;
+
+    UFUNCTION()
+    void OnRep_TeamScores();
+
+    // A one-off line for everyone who's here now. Unreliable: losing one is fine.
+    UFUNCTION(NetMulticast, Unreliable)
+    void MulticastAnnounce(const FString& Text);
+};
+```
+</Code>
+
+<Code file="ArenaGameState.cpp" on="Source/MyGame/Private">
+```cpp
+#include "ArenaGameState.h"
+#include "Net/UnrealNetwork.h"
+#include "Engine/Engine.h"
+
+AArenaGameState::AArenaGameState()
+{
+    TeamScores.Init(0, 2);
+}
+
+void AArenaGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(AArenaGameState, TeamScores);
+}
+
+void AArenaGameState::AddTeamScore(int32 Team, int32 Points, const FString& Why)
+{
+    if (!HasAuthority() || !TeamScores.IsValidIndex(Team))
+    {
+        return;
+    }
+    TeamScores[Team] += Points;
+    OnRep_TeamScores();                           // the host's HUD updates too
+    MulticastAnnounce(FString::Printf(TEXT("Team %d +%d (%s)"), Team + 1, Points, *Why));
+}
+
+void AArenaGameState::OnRep_TeamScores()
+{
+    OnScoresChanged.Broadcast();
+}
+
+void AArenaGameState::MulticastAnnounce_Implementation(const FString& Text)
+{
+    // Runs on the server and on every client. Here: a quick on-screen line.
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(-1, 3.f, FColor::Yellow, Text);
+    }
+}
+```
+</Code>
+
+<BP name="BP_ScoreZone" graph="Event Graph" rows={[
+  ['ev:On Component Begin Overlap (Box)', 'fn:Switch Has Authority', 'fn:Get Game State → Cast To ArenaGameState', 'fn:Add Team Score (C++: expose with BlueprintCallable)|Team 0, Points 1'],
+]} note="Overlaps fire on every machine, so the <b>Switch Has Authority</b> keeps the scoring on the server. Without it, each client would add a point locally and then be overwritten." />
+
+Set your game mode's **Game State Class** to `ArenaGameState` (or a Blueprint child) and bind a HUD text to **On Scores Changed** → **Get Team Score**. (To call `AddTeamScore` from Blueprints, add `UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly)` above it: *AuthorityOnly* makes it do nothing on clients.)
+
+## <span class="sec-tag">Fine tuning</span>Conditions, reliability, validation
+
+| Option | What it does | Example |
+|---|---|---|
+| `DOREPLIFETIME_CONDITION(..., COND_OwnerOnly)` | Only the owning client gets it | Ammo in the magazine, inventory |
+| `COND_SkipOwner` | Everyone but the owner | Aim pitch (the owner already knows) |
+| `COND_InitialOnly` | Sent once when the actor appears | Team colour |
+| `Reliable` RPC | Guaranteed, in order; resent if lost | Fire, interact, buy |
+| `Unreliable` RPC | May be dropped; never resent | Cosmetic effects, frequent updates |
+| `WithValidation` | Runs `_Validate` first; `false` kicks the client | Values a real client can't produce |
+
+<Callout kind="warn" title="Don't flood reliable RPCs">
+Reliable RPCs queue until acknowledged. Sending one every tick (say, aim direction) fills the buffer and the connection is closed. Send frequent data unreliably, or better, as a replicated property that only sends when it changes.
+</Callout>
+
+<Callout kind="unity" title="Coming from Unity?">
+`[ServerRpc]` ≈ `UFUNCTION(Server, Reliable)`, `[ClientRpc]` ≈ `NetMulticast` (it goes to all clients), and Unity's targeted `ClientRpcParams` ≈ Unreal's `Client` RPC on an owned actor. `NetworkVariable` with `OnValueChanged` ≈ `ReplicatedUsing`.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| "No owning connection for actor" in the log | Server RPC on an actor the client doesn't own | Route it through the pawn or controller |
+| OnRep never fires on the host | RepNotify isn't called on the server in C++ | Call the OnRep function yourself after changing it |
+| OnRep fires but value looks old | Changed several properties; replicated in separate updates | Read them all in one OnRep, or group them in a struct |
+| Client gets disconnected on interact | `_Validate` returned false | Only fail validation for impossible input |
+| Component RPCs never arrive | Component not replicated | `SetIsReplicatedByDefault(true)` |
+| Late joiner sees door closed | Opened with a Multicast, not state | Replicate `bOpen` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'A client calls a Server RPC on a door actor it doesn\'t own. What happens?', o:['The door opens','The call is dropped (no owning connection)','The server crashes','It runs on the client'], a:1, w:'Server RPCs need an owning connection.'},
+  {q:'Which reaches a player who joins after the door was opened?', o:['A NetMulticast RPC','A Client RPC','A replicated property','An unreliable RPC'], a:2, w:'State replicates to whoever arrives.'},
+  {q:'What does ReplicatedUsing add over Replicated?', o:['Faster sending','A function that runs on clients when the value arrives','Owner-only sending','Validation'], a:1, w:'RepNotify lets clients react.'},
+  {q:'You send aim direction as a Reliable Server RPC every tick. Risk?', o:['None','The reliable buffer overflows and the client is disconnected','It becomes unreliable','It only sends once'], a:1, w:'Frequent data goes unreliable or as properties.'},
+  {q:'Why does the door call OnRep_Open() itself after changing bOpen?', o:['It\'s required by UHT','So the listen-server host also animates, since C++ RepNotify doesn\'t run on the server','To replicate faster','It doesn\'t need to'], a:1, w:'The host is the server: no RepNotify there.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A locked door
+
+Add `UPROPERTY(Replicated) bool bLocked` and a key requirement: the server only opens it if the pawn's inventory has `DA_Key`. The prompt shows "Locked" on clients too.
+
+<details>
+<summary>Show a solution</summary>
+
+Replicate `bLocked` (DOREPLIFETIME). In `Interact_Implementation`, after the authority check: `if (bLocked) { if (UInventoryComponent* Inv = By->FindComponentByClass<UInventoryComponent>(); Inv && Inv->CountOf(KeyItem) > 0) { bLocked = false; } else { return; } }`. The prompt reads `bLocked` (which clients have) to show "Locked". The inventory itself must exist on the server for the check, which it does, since the server runs the pawn's components. (Use whatever count function your inventory has from 4-7.)
+</details>
+
+### 2. A private message
+
+When a player scores, only that player should see "You scored!". Where does that function go and what kind is it?
+
+<details>
+<summary>Show a solution</summary>
+
+A **Client RPC** on something that player owns, usually the PlayerController: `UFUNCTION(Client, Reliable) void ClientShowToast(const FText& Msg);` The server calls it on that player's controller (`Cast<AMyPlayerController>(Pawn->GetController())->ClientShowToast(...)`), and it runs only on that client, where `_Implementation` adds a widget. The announcement to everyone stays a Multicast.
+</details>
+
+### 3. Owner-only ammo
+
+The rifle's `AmmoInMag` should be known to its owner (for the HUD) but other players don't need it. Set it up.
+
+<details>
+<summary>Show a solution</summary>
+
+`UPROPERTY(ReplicatedUsing = OnRep_Ammo) int32 AmmoInMag;` and in `GetLifetimeReplicatedProps`: `DOREPLIFETIME_CONDITION(ARifle, AmmoInMag, COND_OwnerOnly);`. The rifle actor's **Owner** must be the pawn (set when spawning: `SpawnParams.Owner = Pawn`) so the engine knows which connection owns it. OnRep_Ammo updates the HUD. Other clients save the bandwidth and can't read your ammo.
+</details>

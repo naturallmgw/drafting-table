@@ -1,0 +1,494 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Sessions, listen and dedicated servers"
+sheet: m
+module: m4
+meta: about 3 hours · after 9-3 · 4 C++ files and 2 config files · 5-question quiz · 3 exercises
+lede: "So far every test ran inside one editor. Real players need to find each other: one hosts, the others see the game in a list and join, then everyone moves from the lobby to the arena together. You'll write a small session subsystem that hosts, finds and joins games through Unreal's Online Subsystem, start with LAN so nothing needs an account, then switch to Steam or Epic Online Services, and finally see what it takes to build a dedicated server."
+video: TsLvrziwo1U
+videoNote: "eelDev sets up Steam sessions in Unreal Engine 5 step by step. The second video, also from eelDev, does the same with Epic Online Services."
+more:
+  - 18p5SudrFGU
+next:
+  href: lessons/profiling/
+  label: "Next sheet: profiling"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Host, find, join, travel
+
+<Fig name="m4-sessions" wide caption="The host <b>creates a session</b> and opens the lobby as a listen server. The session is advertised through an <b>online service</b>: LAN broadcast (the Null subsystem), Steam or Epic Online Services. A friend <b>finds</b> it, <b>joins</b>, gets the host's address and <b>travels</b> there. From the lobby, the host moves everyone to the arena with <b>ServerTravel</b>." />
+
+| Term | Meaning |
+|---|---|
+| **Online Subsystem (OSS)** | Unreal's common interface over platforms: Null (LAN), Steam, EOS, consoles |
+| **Session** | An advertised game: host, slots, settings like the map or mode |
+| **Listen server** | The host plays and serves. Free, easy; host's connection matters; the host can cheat |
+| **Dedicated server** | A separate program with no player and no graphics; you run it on a machine or rent hosting |
+| **ServerTravel** | The server changes map and brings all clients along |
+| **Seamless travel** | Changing map without disconnecting, through a small transition map |
+
+<Callout kind="unity" title="Coming from Unity?">
+This is the job of Unity Relay plus Lobby (or Steamworks.NET): advertise, list, join. In Unreal the Online Subsystem gives one API, and you choose the service in a config file. Steam and EOS also handle NAT, so players behind home routers can connect.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A session subsystem
+
+A Game Instance Subsystem lives as long as the game runs, across map changes: the right home for "am I in a session?". Add `"OnlineSubsystem"` and `"OnlineSubsystemUtils"` to `PublicDependencyModuleNames` in your Build.cs, and enable the **Online Subsystem** plugins you'll use (Null is on by default).
+
+<Code file="ArenaSessionSubsystem.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "Interfaces/OnlineSessionInterface.h"
+#include "ArenaSessionSubsystem.generated.h"
+
+class FOnlineSessionSearch;
+
+USTRUCT(BlueprintType)
+struct FFoundGame
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly) FString Host;
+    UPROPERTY(BlueprintReadOnly) int32 Players = 0;
+    UPROPERTY(BlueprintReadOnly) int32 MaxPlayers = 0;
+    UPROPERTY(BlueprintReadOnly) int32 PingMs = 0;
+    UPROPERTY(BlueprintReadOnly) int32 Index = -1;      // pass back to JoinGame
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnGamesFound, const TArray<FFoundGame>&, Games);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnSessionStep, bool, bSuccess, FString, Message);
+
+UCLASS()
+class MYGAME_API UArenaSessionSubsystem : public UGameInstanceSubsystem
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(BlueprintCallable, Category = "Sessions") void HostGame(int32 MaxPlayers = 4, bool bLAN = true);
+    UFUNCTION(BlueprintCallable, Category = "Sessions") void FindGames(bool bLAN = true);
+    UFUNCTION(BlueprintCallable, Category = "Sessions") void JoinGame(int32 Index);
+    UFUNCTION(BlueprintCallable, Category = "Sessions") void LeaveGame();
+
+    UPROPERTY(BlueprintAssignable, Category = "Sessions") FOnGamesFound OnGamesFound;
+    UPROPERTY(BlueprintAssignable, Category = "Sessions") FOnSessionStep OnSessionStep;
+
+    // Where hosting takes you. "?listen" makes the map a listen server.
+    static constexpr const TCHAR* LobbyMap = TEXT("/Game/Maps/Lobby?listen");
+
+private:
+    IOnlineSessionPtr GetSessions() const;
+    void Report(bool bOk, const FString& Message);
+
+    TSharedPtr<FOnlineSessionSearch> Search;
+    FDelegateHandle CreateHandle, FindHandle, JoinHandle, DestroyHandle;
+
+    // A host request that waits for an old session to be destroyed first.
+    bool bHostWhenDestroyed = false;
+    int32 PendingMaxPlayers = 4;
+    bool bPendingLAN = true;
+
+    void OnCreateComplete(FName SessionName, bool bOk);
+    void OnFindComplete(bool bOk);
+    void OnJoinComplete(FName SessionName, EOnJoinSessionCompleteResult::Type Result);
+    void OnDestroyComplete(FName SessionName, bool bOk);
+};
+```
+</Code>
+
+<Code file="ArenaSessionSubsystem.cpp" on="Source/MyGame/Private">
+```cpp
+#include "ArenaSessionSubsystem.h"
+#include "OnlineSubsystem.h"
+#include "OnlineSubsystemUtils.h"
+#include "OnlineSessionSettings.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+
+IOnlineSessionPtr UArenaSessionSubsystem::GetSessions() const
+{
+    return Online::GetSessionInterface(GetWorld());   // whichever service the config picked
+}
+
+void UArenaSessionSubsystem::Report(bool bOk, const FString& Message)
+{
+    OnSessionStep.Broadcast(bOk, Message);
+}
+
+void UArenaSessionSubsystem::HostGame(int32 MaxPlayers, bool bLAN)
+{
+    IOnlineSessionPtr Sessions = GetSessions();
+    if (!Sessions.IsValid())
+    {
+        Report(false, TEXT("No online subsystem is running."));
+        return;
+    }
+    // Still in an old session (say, after leaving a match)? Destroy it, then host.
+    if (Sessions->GetNamedSession(NAME_GameSession))
+    {
+        bHostWhenDestroyed = true;
+        PendingMaxPlayers = MaxPlayers;
+        bPendingLAN = bLAN;
+        LeaveGame();
+        return;
+    }
+
+    FOnlineSessionSettings Settings;
+    Settings.NumPublicConnections = MaxPlayers;
+    Settings.bIsLANMatch = bLAN;
+    Settings.bShouldAdvertise = true;
+    Settings.bUsesPresence = true;            // Steam/EOS: friends can see and join you
+    Settings.bUseLobbiesIfAvailable = true;   // Steam/EOS lobbies, which handle NAT for you
+    Settings.bAllowJoinInProgress = true;
+    Settings.Set(FName(TEXT("MODE")), FString(TEXT("Arena")),
+                 EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
+
+    CreateHandle = Sessions->AddOnCreateSessionCompleteDelegate_Handle(
+        FOnCreateSessionCompleteDelegate::CreateUObject(this, &UArenaSessionSubsystem::OnCreateComplete));
+    if (!Sessions->CreateSession(0, NAME_GameSession, Settings))
+    {
+        Sessions->ClearOnCreateSessionCompleteDelegate_Handle(CreateHandle);
+        Report(false, TEXT("Couldn't start hosting."));
+    }
+}
+
+void UArenaSessionSubsystem::OnCreateComplete(FName SessionName, bool bOk)
+{
+    if (IOnlineSessionPtr Sessions = GetSessions(); Sessions.IsValid())
+    {
+        Sessions->ClearOnCreateSessionCompleteDelegate_Handle(CreateHandle);
+    }
+    Report(bOk, bOk ? TEXT("Hosting.") : TEXT("Hosting failed."));
+    if (bOk)
+    {
+        GetWorld()->ServerTravel(LobbyMap);     // the host opens the lobby as a listen server
+    }
+}
+
+void UArenaSessionSubsystem::FindGames(bool bLAN)
+{
+    IOnlineSessionPtr Sessions = GetSessions();
+    if (!Sessions.IsValid())
+    {
+        Report(false, TEXT("No online subsystem is running."));
+        return;
+    }
+    Search = MakeShared<FOnlineSessionSearch>();
+    Search->MaxSearchResults = 50;            // Steam's dev app ID 480 is shared by everyone: ask for many
+    Search->bIsLanQuery = bLAN;
+    Search->QuerySettings.Set(SEARCH_LOBBIES, true, EOnlineComparisonOp::Equals);  // older engine versions: SEARCH_PRESENCE
+
+    FindHandle = Sessions->AddOnFindSessionsCompleteDelegate_Handle(
+        FOnFindSessionsCompleteDelegate::CreateUObject(this, &UArenaSessionSubsystem::OnFindComplete));
+    if (!Sessions->FindSessions(0, Search.ToSharedRef()))
+    {
+        Sessions->ClearOnFindSessionsCompleteDelegate_Handle(FindHandle);
+        Report(false, TEXT("Couldn't search."));
+    }
+}
+
+void UArenaSessionSubsystem::OnFindComplete(bool bOk)
+{
+    if (IOnlineSessionPtr Sessions = GetSessions(); Sessions.IsValid())
+    {
+        Sessions->ClearOnFindSessionsCompleteDelegate_Handle(FindHandle);
+    }
+    TArray<FFoundGame> Games;
+    if (bOk && Search.IsValid())
+    {
+        for (int32 i = 0; i < Search->SearchResults.Num(); ++i)
+        {
+            const FOnlineSessionSearchResult& R = Search->SearchResults[i];
+            FString Mode;
+            R.Session.SessionSettings.Get(FName(TEXT("MODE")), Mode);
+            if (Mode != TEXT("Arena"))
+            {
+                continue;                     // someone else's game on the shared test app ID
+            }
+            FFoundGame G;
+            G.Host = R.Session.OwningUserName;
+            G.MaxPlayers = R.Session.SessionSettings.NumPublicConnections;
+            G.Players = G.MaxPlayers - R.Session.NumOpenPublicConnections;
+            G.PingMs = R.PingInMs;
+            G.Index = i;
+            Games.Add(G);
+        }
+    }
+    OnGamesFound.Broadcast(Games);
+}
+
+void UArenaSessionSubsystem::JoinGame(int32 Index)
+{
+    IOnlineSessionPtr Sessions = GetSessions();
+    if (!Sessions.IsValid() || !Search.IsValid() || !Search->SearchResults.IsValidIndex(Index))
+    {
+        Report(false, TEXT("That game is no longer in the list."));
+        return;
+    }
+    JoinHandle = Sessions->AddOnJoinSessionCompleteDelegate_Handle(
+        FOnJoinSessionCompleteDelegate::CreateUObject(this, &UArenaSessionSubsystem::OnJoinComplete));
+    Sessions->JoinSession(0, NAME_GameSession, Search->SearchResults[Index]);
+}
+
+void UArenaSessionSubsystem::OnJoinComplete(FName SessionName, EOnJoinSessionCompleteResult::Type Result)
+{
+    IOnlineSessionPtr Sessions = GetSessions();
+    if (!Sessions.IsValid())
+    {
+        return;
+    }
+    Sessions->ClearOnJoinSessionCompleteDelegate_Handle(JoinHandle);
+    if (Result != EOnJoinSessionCompleteResult::Success)
+    {
+        Report(false, Result == EOnJoinSessionCompleteResult::SessionIsFull ? TEXT("That game is full.")
+                                                                           : TEXT("Couldn't join."));
+        return;
+    }
+    // The service tells us how to reach the host: an IP, or a Steam/EOS address.
+    FString Address;
+    APlayerController* PC = GetGameInstance()->GetFirstLocalPlayerController();
+    if (PC && Sessions->GetResolvedConnectString(SessionName, Address))
+    {
+        Report(true, TEXT("Joining..."));
+        PC->ClientTravel(Address, TRAVEL_Absolute);
+    }
+}
+
+void UArenaSessionSubsystem::LeaveGame()
+{
+    IOnlineSessionPtr Sessions = GetSessions();
+    if (!Sessions.IsValid() || !Sessions->GetNamedSession(NAME_GameSession))
+    {
+        return;
+    }
+    DestroyHandle = Sessions->AddOnDestroySessionCompleteDelegate_Handle(
+        FOnDestroySessionCompleteDelegate::CreateUObject(this, &UArenaSessionSubsystem::OnDestroyComplete));
+    Sessions->DestroySession(NAME_GameSession);
+}
+
+void UArenaSessionSubsystem::OnDestroyComplete(FName SessionName, bool bOk)
+{
+    if (IOnlineSessionPtr Sessions = GetSessions(); Sessions.IsValid())
+    {
+        Sessions->ClearOnDestroySessionCompleteDelegate_Handle(DestroyHandle);
+    }
+    if (bHostWhenDestroyed)
+    {
+        bHostWhenDestroyed = false;
+        HostGame(PendingMaxPlayers, bPendingLAN);
+    }
+}
+```
+</Code>
+
+Every call is **asynchronous**: you ask, the service answers later through a delegate. The pattern repeats four times: add the delegate, make the call, clear the delegate in the answer. Forgetting to clear means the next host or join calls your function twice.
+
+## <span class="sec-tag">Step 2</span>A lobby that moves everyone together
+
+<Code file="LobbyGameMode.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/GameModeBase.h"
+#include "LobbyGameMode.generated.h"
+
+UCLASS()
+class MYGAME_API ALobbyGameMode : public AGameModeBase
+{
+    GENERATED_BODY()
+
+public:
+    ALobbyGameMode();
+    virtual void PostLogin(APlayerController* NewPlayer) override;
+
+    // The host's Start button calls this (only the server's GameMode exists, so only the host can).
+    UFUNCTION(BlueprintCallable, Category = "Lobby")
+    void StartMatch();
+
+protected:
+    UPROPERTY(EditDefaultsOnly, Category = "Lobby") FString MatchMap = TEXT("/Game/Maps/Arena");
+    UPROPERTY(EditDefaultsOnly, Category = "Lobby") int32 MinPlayers = 2;
+};
+```
+</Code>
+
+<Code file="LobbyGameMode.cpp" on="Source/MyGame/Private">
+```cpp
+#include "LobbyGameMode.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerState.h"
+#include "Engine/World.h"
+#include "Engine/Engine.h"
+
+ALobbyGameMode::ALobbyGameMode()
+{
+    // Keep connections open across the map change. Needs a Transition Map in Project Settings > Maps & Modes.
+    bUseSeamlessTravel = true;
+}
+
+void ALobbyGameMode::PostLogin(APlayerController* NewPlayer)
+{
+    Super::PostLogin(NewPlayer);
+    const FString Name = NewPlayer->PlayerState ? NewPlayer->PlayerState->GetPlayerName() : TEXT("Someone");
+    UE_LOG(LogTemp, Log, TEXT("%s joined the lobby (%d players)"), *Name, GetNumPlayers());
+}
+
+void ALobbyGameMode::StartMatch()
+{
+    if (GetNumPlayers() < MinPlayers)
+    {
+        return;
+    }
+    // Everyone travels with the server. "?listen" keeps the host serving on the new map.
+    GetWorld()->ServerTravel(MatchMap + TEXT("?listen"));
+}
+```
+</Code>
+
+<BP name="WBP_MainMenu" graph="Event Graph" rows={[
+  ['ev:On Clicked (Host)', 'fn:Get Game Instance → Get Subsystem (Arena Session Subsystem)', 'fn:Host Game|Max 4, LAN ✓'],
+  ['ev:On Clicked (Find)', 'fn:Get Subsystem → Find Games|LAN ✓', 'fn:(bind) On Games Found → fill a list: Host, Players/Max, Ping'],
+  ['ev:On Clicked (row)', 'fn:Join Game|Index from the row'],
+]} note="The menu from 7-2 gains three buttons. The list rows are entries showing each <b>FFoundGame</b>; clicking one joins by its <b>Index</b>. Show <b>On Session Step</b> messages in a text block so players know what's happening." />
+
+<Steps title="Test on LAN first">
+
+1. Make two maps: `Lobby` (game mode `BP_LobbyGameMode`, a room and a Start button for the host) and `Arena` (game mode `BP_ArenaGameMode` from 9-3). Make an empty `Transition` map and set it in **Project Settings > Maps & Modes > Transition Map**. Put the main menu in a `MainMenu` map and set it as the **Game Default Map**.
+2. Sessions don't work in a single editor process. Play as **Standalone Game** with **Number of Players 2** (each window is its own process), or package the game and run it twice.
+3. Window 1: **Host**. It loads the Lobby. Window 2: **Find**, then click the game in the list: it joins the lobby.
+4. Host presses **Start**: both travel to the Arena and can fight. Two PCs on the same network work the same way.
+
+</Steps>
+
+## <span class="sec-tag">Step 3</span>Steam or Epic Online Services
+
+Switching from LAN to a real service is mostly configuration. For Steam, enable the **Online Subsystem Steam** plugin and add to `Config/DefaultEngine.ini`:
+
+<Code file="DefaultEngine.ini" on="Config" check="skip">
+```ini
+[/Script/Engine.GameEngine]
++NetDriverDefinitions=(DefName="GameNetDriver",DriverClassName="OnlineSubsystemSteam.SteamNetDriver",DriverClassNameFallback="OnlineSubsystemUtils.IpNetDriver")
+
+[OnlineSubsystem]
+DefaultPlatformService=Steam
+
+[OnlineSubsystemSteam]
+bEnabled=true
+; 480 is Valve's public test app. Use your own App ID once you have one.
+SteamDevAppId=480
+
+[/Script/OnlineSubsystemSteam.SteamNetDriver]
+NetConnectionClassName="OnlineSubsystemSteam.SteamNetConnection"
+```
+</Code>
+
+<Callout kind="note" title="Check the docs for your engine version">
+The Steam net driver lines have changed between engine versions (newer versions also offer the **Steam Sockets** plugin with its own driver). Compare these lines with Epic's **Online Subsystem Steam** page for your version. The C++ above doesn't change: that's the point of the subsystem.
+</Callout>
+
+| | Null (LAN) | Steam | Epic Online Services |
+|---|---|---|---|
+| Account needed | None | Steam running and logged in, two accounts to test | Epic developer portal setup, then any account |
+| Finds games over the internet | No | Yes | Yes |
+| Crossplay | No | Steam only | PC, consoles, mobile |
+| Testing | Two windows or PCs on one network | Two PCs (one Steam login each) | Dev Auth Tool lets one PC log in twice |
+| Cost | Free | Free; $100 Steam Direct fee to ship | Free services |
+
+For EOS, Epic provides the **Online Subsystem EOS** plugin (and the newer **Online Services** plugins); you register the game in the Epic Developer Portal and paste its IDs into the plugin's settings. The second video walks through it.
+
+## <span class="sec-tag">Step 4</span>A dedicated server
+
+A dedicated server is the same game built as a **Server target**: no rendering, no local player, all authority. Two things to know first:
+
+- You need the **engine built from source** (from Epic's GitHub, after linking your Epic and GitHub accounts). The launcher version can't build Server targets.
+- Your code must cope with `NM_DedicatedServer`: no HUD, no local player, no effects (9-3 already skips them).
+
+<Code file="MyGameServer.Target.cs" on="Source" check="skip">
+```csharp
+using UnrealBuildTool;
+
+public class MyGameServerTarget : TargetRules
+{
+    public MyGameServerTarget(TargetInfo Target) : base(Target)
+    {
+        Type = TargetType.Server;
+        DefaultBuildSettings = BuildSettingsVersion.Latest;
+        IncludeOrderVersion = EngineIncludeOrderVersion.Latest;
+        ExtraModuleNames.Add("MyGame");
+    }
+}
+```
+</Code>
+
+<Steps title="Build and run one">
+
+1. With the source engine, right-click the `.uproject` > **Switch Unreal Engine version** to it, regenerate project files and build **Development Server**.
+2. In the editor: **Platforms > Windows > Development**, choose the **Server** target, **Package Project** (also package the normal Client or Game target).
+3. Run the server: `MyGameServer.exe /Game/Maps/Arena -log -port=7777`. A log window opens; no game window.
+4. Run the packaged game twice; in each, open the console (`` ` ``) and type `open 127.0.0.1:7777`. Both join the server's arena.
+5. To host on the internet you'd run it on a cloud machine with UDP port 7777 open, or use a server hosting service; matchmaking then hands players the address.
+
+</Steps>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Find returns nothing in the editor | Both players are in one process | Standalone windows or packaged builds |
+| Steam overlay doesn't show, sessions fail | Steam not running, or plugin not enabled | Start Steam; enable the plugin; check the log for "STEAM" lines |
+| Found games but join fails | Old session still exists on the client | `LeaveGame` (destroy) before joining or hosting again |
+| Joining works, then clients drop on match start | Seamless travel without a Transition Map | Set one in Maps & Modes |
+| Steam test finds strangers' games | App ID 480 is shared | Filter by your own setting (the MODE check) |
+| "Can't build Server target" | Launcher engine | Build the engine from source |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why keep the session code in a Game Instance Subsystem?', o:['It replicates','It survives map changes, which hosting and joining cause','It\'s faster','Only subsystems can call the OSS'], a:1, w:'The Game Instance lives for the whole run.'},
+  {q:'What does "?listen" on a map URL do?', o:['Plays audio','Opens the map as a listen server so others can join','Joins a game','Enables voice chat'], a:1, w:'It starts listening for connections.'},
+  {q:'You switch from LAN to Steam. What changes in the C++?', o:['Everything','Nothing much: the config picks the service; maybe bIsLANMatch false','The delegates','The map names'], a:1, w:'The subsystem hides the service.'},
+  {q:'What does seamless travel need?', o:['A dedicated server','A Transition Map','Steam','EOS'], a:1, w:'Players wait in the transition map while the next loads.'},
+  {q:'What do you need to build a dedicated server?', o:['A Steam App ID','The engine built from source and a Server target','A paid plan','Nothing extra'], a:1, w:'The launcher engine can\'t build Server targets.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A player list in the lobby
+
+Show everyone's name in the lobby, updating as people join and leave.
+
+<details>
+<summary>Show a solution</summary>
+
+The GameState's `PlayerArray` already replicates to everyone. A lobby widget can rebuild its list from `GetGameState()->PlayerArray` (each PlayerState's `GetPlayerName()`, which Steam and EOS fill with the account name). To update promptly, override `AddPlayerState` and `RemovePlayerState` in a lobby GameState subclass and broadcast a delegate the widget binds to. These run on every machine as PlayerStates arrive and leave.
+</details>
+
+### 2. Ready up
+
+The Start button should only work when every player has pressed Ready.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `UPROPERTY(Replicated) bool bReady` to a lobby PlayerState. The Ready button calls a **Server RPC** on the player's own controller (or PlayerState), which sets `bReady` on the server. `StartMatch` loops the GameState's `PlayerArray` and returns early if any isn't ready. Everyone's widget shows a tick next to ready names because `bReady` replicates (add an `OnRep` that broadcasts to refresh the list).
+</details>
+
+### 3. Leaving cleanly
+
+A player presses Quit to Menu in the arena. What must happen, for the player and for the host?
+
+<details>
+<summary>Show a solution</summary>
+
+The player: call `LeaveGame` (destroy their session) and `ClientTravel` (or `OpenLevel`) to the main menu map. The host leaving ends the game for everyone: before travelling to the menu, the host's GameMode can tell clients (a Client RPC or the controllers' `ClientReturnToMainMenuWithTextReason`), then destroy the session. On the other side, handle **network failure** (the host vanished): bind to the engine's `OnNetworkFailure` in your Game Instance and send the player back to the menu with a message instead of leaving them in an empty level.
+</details>

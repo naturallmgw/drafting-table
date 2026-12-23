@@ -1,0 +1,244 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "How Unreal networking works"
+sheet: m
+module: m1
+meta: about 2 hours · after Sheet 4 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "Unreal multiplayer has one rule underneath everything: the server is in charge, and clients see copies of what the server decides. You'll learn which machine owns what, what roles and net modes mean, which framework classes exist where, play with two clients in the editor, and build a small debug actor that shows, on each machine, what it knows and what it doesn't. Every later multiplayer lesson builds on this picture."
+video: JOJP0CvpB8w
+videoNote: "A clear, visual explanation of how replication and the server/client split work in Unreal. Watch it before or after the lesson; it's the best overview there is."
+next:
+  href: lessons/replication/
+  label: "Next: replication, RepNotify and RPCs"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Server decides, clients show
+
+<Fig name="m1-network" wide caption="The <b>server</b> holds the real game. Each <b>client</b> has copies of what's replicated to it: the GameState, all PlayerStates, and the pawns near it. A client has only <b>its own</b> PlayerController. Clients send input and requests up; the server sends state down." />
+
+| Class | Exists on | Replicated to |
+|---|---|---|
+| **GameMode** | Server only | Nobody: rules live where cheaters can't touch them |
+| **GameState** | Server + all clients | Everyone (score, round timer) |
+| **PlayerController** | Server + its owning client | Its owner only |
+| **PlayerState** | Server + all clients | Everyone (name, score, team) |
+| **Pawn / Character** | Server + clients that find it relevant | Clients within range (net relevancy) |
+| **HUD / widgets** | Each local client only | Never |
+
+| Net mode | Means |
+|---|---|
+| **Standalone** | Single player, no networking |
+| **Listen Server** | A player's game is also the server; others join it |
+| **Dedicated Server** | A headless server program; all players are clients |
+| **Client** | Connected to a server |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity Netcode for GameObjects has the same server-authoritative idea: `IsServer`/`IsOwner` ≈ `HasAuthority()`/`IsLocallyControlled()`, NetworkVariables ≈ replicated properties, ServerRpc/ClientRpc ≈ Server/Client RPCs. Unreal's replication is built into the engine's actor model and the Character Movement Component already predicts and corrects movement for you.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Play with two clients
+
+<Steps title="Multiplayer in the editor">
+
+1. Open the third-person level from 4-2. Next to **Play**, open the **⋮** menu: **Number of Players** 2, **Net Mode** *Play As Listen Server*.
+2. Press Play. Two windows open: the first is the listen server (and player 1), the second a client. Move in each: both characters move in both windows. The Character Movement Component replicates movement out of the box.
+3. Switch Net Mode to *Play As Client*: now a hidden dedicated server runs and both windows are clients.
+4. In **Editor Preferences > Level Editor > Play > Multiplayer Options**, you can add simulated lag and packet loss (**Network Emulation**): try "Average" to see how the game feels with 100 ms of ping.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Roles: who controls what
+
+Every actor has a **local role** on each machine:
+
+| Local role | Meaning | Example |
+|---|---|---|
+| **ROLE_Authority** | This machine owns the truth | Everything on the server |
+| **ROLE_AutonomousProxy** | A client copy this client controls | Your own character on your client |
+| **ROLE_SimulatedProxy** | A client copy that only follows the server | Other players' characters on your client |
+
+The two questions you'll ask constantly:
+
+- **`HasAuthority()`**: am I the server for this actor? Only then change gameplay state (health, score, ammo).
+- **`IsLocallyControlled()`** (pawns): is this my pawn on my machine? Only then read input, show the HUD, play first-person effects.
+
+## <span class="sec-tag">Step 3</span>A debug actor that tells the truth
+
+<Code file="NetInspector.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "NetInspector.generated.h"
+
+class UTextRenderComponent;
+
+// Place in a level and play with two clients: each machine prints what it knows.
+UCLASS()
+class MYGAME_API ANetInspector : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ANetInspector();
+    virtual void Tick(float DeltaSeconds) override;
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+    static FString NetModeName(ENetMode Mode);
+    static FString RoleName(ENetRole Role);
+
+protected:
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UTextRenderComponent> Label;
+
+    // Changed only on the server. Replicated: clients see it.
+    UPROPERTY(Replicated) int32 ServerTicks = 0;
+
+    // Changed only on the server. NOT replicated: clients keep the default, 0.
+    int32 SecretServerTicks = 0;
+};
+```
+</Code>
+
+<Code file="NetInspector.cpp" on="Source/MyGame/Private">
+```cpp
+#include "NetInspector.h"
+#include "Components/TextRenderComponent.h"
+#include "Net/UnrealNetwork.h"
+#include "Engine/World.h"
+
+ANetInspector::ANetInspector()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    bReplicates = true;           // without this, the actor exists separately on every machine
+    bAlwaysRelevant = true;       // replicate to every client regardless of distance (debug only!)
+    Label = CreateDefaultSubobject<UTextRenderComponent>("Label");
+    SetRootComponent(Label);
+}
+
+void ANetInspector::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(ANetInspector, ServerTicks);
+}
+
+FString ANetInspector::NetModeName(ENetMode Mode)
+{
+    switch (Mode)
+    {
+    case NM_Standalone:      return TEXT("Standalone");
+    case NM_DedicatedServer: return TEXT("Dedicated server");
+    case NM_ListenServer:    return TEXT("Listen server");
+    case NM_Client:          return TEXT("Client");
+    default:                 return TEXT("?");
+    }
+}
+
+FString ANetInspector::RoleName(ENetRole Role)
+{
+    switch (Role)
+    {
+    case ROLE_Authority:        return TEXT("Authority");
+    case ROLE_AutonomousProxy:  return TEXT("Autonomous proxy");
+    case ROLE_SimulatedProxy:   return TEXT("Simulated proxy");
+    default:                    return TEXT("None");
+    }
+}
+
+void ANetInspector::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (HasAuthority())
+    {
+        ++ServerTicks;          // replicated: clients will see this number grow
+        ++SecretServerTicks;    // not replicated: clients will always show 0
+    }
+    Label->SetText(FText::FromString(FString::Printf(
+        TEXT("%s | role %s\nreplicated %d | not replicated %d"),
+        *NetModeName(GetNetMode()), *RoleName(GetLocalRole()), ServerTicks, SecretServerTicks)));
+}
+```
+</Code>
+
+Add `"NetCore"` to `Build.cs` (for `Net/UnrealNetwork.h` in some versions; `Engine` includes most of it).
+
+<Steps title="Read it">
+
+1. Build. Place a **Net Inspector** in the level, play with 2 players as a listen server.
+2. Server window: "Listen server | role Authority", both counters climbing.
+3. Client window: "Client | role Simulated proxy", replicated counter climbing (in steps, as updates arrive), the other stuck at 0.
+4. Untick **Replicates** on the placed actor: each machine now runs its own copy; the client's own Tick has no authority, so both counters stay 0 there.
+
+</Steps>
+
+<BP name="BP_DebugPrint" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Switch Has Authority', 'fn:Print String|Authority: I am the server', 'fn:Print String|Remote: I am a client copy'],
+]} note="Blueprints have a <b>Switch Has Authority</b> node for the same question. In editor play, Print String prefixes messages with Server: or Client 1: so you can tell windows apart." />
+
+## <span class="sec-tag">Relevancy and frequency</span>Not everything goes everywhere
+
+Replicating every actor to every client every frame would flood the network. Unreal limits it:
+
+- **Relevancy**: an actor replicates to a client only if relevant (within **Net Cull Distance**, owned by them, or **Always Relevant**). Far-away enemies don't exist on your client until you get close.
+- **Net Update Frequency**: how often per second the server considers sending changes (100 by default; a slow-moving crate could use 5).
+- **Dormancy**: actors that rarely change can sleep and send nothing until woken.
+- **Only changes are sent**: a replicated property goes over the wire only when its value changes.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| A change on the client vanishes | Changed on a client; server's value replicates back over it | Change gameplay state only on the server |
+| Actor doesn't appear on clients | `bReplicates` false, or spawned on a client | Replicate it; spawn on the server |
+| Property never updates on clients | Missing from `GetLifetimeReplicatedProps` | `DOREPLIFETIME` it |
+| HUD shows on the server for remote players | Created without checking `IsLocalController` | Create UI only for local controllers |
+| Works in single player, not online | Code ran only on server or only on client | Ask `HasAuthority` / `IsLocallyControlled` at each step |
+| Far actor missing on a client | Not relevant (distance) | Expected; raise cull distance only if needed |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Where does the GameMode exist?', o:['Everywhere','Only on the server','Only on clients','Only on the host\'s client'], a:1, w:'Rules live on the server.'},
+  {q:'Your character on your own client has which local role?', o:['Authority','Autonomous proxy','Simulated proxy','None'], a:1, w:'You control it, so it\'s autonomous.'},
+  {q:'A client sets Health = 0 on its copy of a character. What happens?', o:['Everyone sees it die','Only that client sees it, until the server\'s value replicates back over it','The server dies','It crashes'], a:1, w:'Clients can\'t change authoritative state.'},
+  {q:'What does bReplicates = true do?', o:['Copies the actor to clients and keeps replicated properties in sync','Makes it faster','Saves it','Makes it relevant everywhere'], a:0, w:'Replicating actors are created and updated on clients.'},
+  {q:'Why don\'t distant enemies exist on your client?', o:['A bug','Net relevancy: actors replicate only when relevant to that client','Garbage collection','Level streaming'], a:1, w:'Relevancy saves bandwidth.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Who owns the pawn?
+
+Extend the inspector to a component you add to characters that shows, above each head, the local role and whether it's locally controlled.
+
+<details>
+<summary>Show a solution</summary>
+
+A component with a Text Render (or a widget component) updating in `TickComponent`: `RoleName(GetOwnerRole())` and `Cast<APawn>(GetOwner())->IsLocallyControlled()`. With two clients: on client 1, its own hero shows "Autonomous proxy, local", the other "Simulated proxy, remote"; on the listen server, its own hero shows "Authority, local" and client 1's hero "Authority, remote". That four-way table is worth memorising.
+</details>
+
+### 2. Spawn in the right place
+
+A button spawns a crate. It appears for the player who pressed it but nobody else. Why, and what's the fix?
+
+<details>
+<summary>Show a solution</summary>
+
+The client spawned the actor locally: client-spawned actors never replicate. The client must ask the server (a **Server RPC**, next lesson) and the server spawns a replicated crate, which then appears on every client. Rule: anything other players must see is spawned by the server.
+</details>
+
+### 3. Bandwidth thinking
+
+A level has 300 physics crates. Players barely touch them. How would you keep network use low?
+
+<details>
+<summary>Show a solution</summary>
+
+Lower their **Net Update Frequency** (2–5), set **Net Dormancy** to *Dormant All* or *Initial* so they send nothing until touched (call `FlushNetDormancy` when something hits them), keep a sensible **Net Cull Distance**, and consider making purely cosmetic debris not replicate at all, simulated separately per client. Only replicate what affects gameplay.
+</details>

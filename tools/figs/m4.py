@@ -1,0 +1,11 @@
+from svg import Fig
+f = Fig(900, 340)
+f.text(20, 28, 'Sessions: host advertises, others find and join, then travel together', size=15, weight=700, mono=False)
+f.box(40, 70, 200, 60, 'Host', col='i', sub='CreateSession → open Lobby ?listen', size=11)
+f.box(350, 70, 200, 60, 'Online service', col='n', sub='Steam / EOS / LAN (Null)', size=11)
+f.box(660, 70, 200, 60, 'Friend', col='c', sub='FindSessions → JoinSession', size=11)
+f.arrow(240, 100, 348, 100, stroke='ink'); f.arrow(658, 100, 552, 100, stroke='ink')
+f.text(294, 92, 'advertise', size=10.5, anchor='middle', fill='mute'); f.text(605, 92, 'search', size=10.5, anchor='middle', fill='mute')
+f.path('M760 132 C760 200, 140 200, 140 134', stroke='ok', arrow=True, dash='5 3'); f.text(450, 196, 'ClientTravel to the host\'s address', size=10.5, anchor='middle', fill='ok')
+f.lines(40, 240, ['Lobby → match: ServerTravel("/Game/Maps/Arena") with seamless travel,', '  so players move together without disconnecting.', 'Dedicated server: a separate build (Server target) with no player, run on a machine or cloud host.'], size=12, mono=False)
+f.save('m4-sessions')

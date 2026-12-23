@@ -59,6 +59,14 @@ def uht(code):
                     extra += f' static {fm.group(2).strip()} Execute_{fm.group(3)}(const UObject* O{", " + params if params else ""});'
                     if 'BlueprintNativeEvent' in fm.group(1):
                         extra += f' virtual {fm.group(2).strip()} {fm.group(3)}_Implementation({params}){fm.group(5) or ""};'
+        # RPCs: UHT declares Name_Implementation (and Name_Validate with WithValidation) for us.
+        for fm in re.finditer(r'UFUNCTION\(([^)]*)\)\s*([\w:<>\*& ]+?)\s+(\w+)\s*\(([^)]*)\)', body):
+            spec = fm.group(1)
+            if re.search(r'\b(Server|Client|NetMulticast)\b', spec):
+                params = fm.group(4).strip()
+                extra += f' virtual {fm.group(2).strip()} {fm.group(3)}_Implementation({params});'
+                if 'WithValidation' in spec:
+                    extra += f' virtual bool {fm.group(3)}_Validate({params});'
         sup = f'using Super = {base}; ' if base else ''
         rep = f'public: {sup}using ThisClass = {name}; static UClass* StaticClass(); static UScriptStruct* StaticStruct();{extra} '
         rep += 'private: ' if kind == 'class' else ''
