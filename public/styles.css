@@ -234,11 +234,11 @@ pre.astro-code code{background:none;border:0;padding:0;font:inherit}
   background-image:linear-gradient(var(--grid1) 1px,transparent 1px),linear-gradient(90deg,var(--grid1) 1px,transparent 1px);background-size:16px 16px}
 .bpr{display:flex;align-items:flex-start;gap:0;margin-bottom:12px;min-width:max-content}
 .bpr .rl{font:400 15px var(--f-n);color:var(--mute);align-self:center;margin-right:10px;min-width:0}
-.bn{min-width:150px;max-width:250px;border:1.2px solid var(--line2);border-radius:6px;background:var(--node);box-shadow:0 3px 10px rgba(0,0,0,.18);overflow:hidden}
+.bn{min-width:150px;max-width:270px;border:1.2px solid var(--line2);border-radius:6px;background:var(--node);box-shadow:0 3px 10px rgba(0,0,0,.18);overflow:hidden}
 .bn .bh{padding:4px 10px;font:600 12px var(--f-m);color:#fff;background:var(--nodehd)}
 .bn.ev .bh{background:#a8322a}.bn.fn .bh{background:#2c5f9e}.bn.pure .bh{background:#3a7d44}.bn.flow .bh{background:#5a5f6b}.bn.var .bh{background:#6b3fa0}.bn.ma .bh{background:#8a6d1a}
 .bn ul{list-style:none;margin:0;padding:5px 10px 6px}
-.bn li{font:12px/1.55 var(--f-m);color:var(--ink);margin:0!important;white-space:nowrap}
+.bn li{font:12px/1.5 var(--f-m);color:var(--ink);margin:0 0 2px!important;white-space:normal;overflow-wrap:anywhere;padding-left:12px;text-indent:-12px}
 .bn li::before{content:'◦ ';color:var(--mute)}
 .bw{align-self:center;width:34px;height:2px;background:var(--wire);opacity:.6;position:relative;flex:none}
 .bw::after{content:'';position:absolute;right:-1px;top:-4px;border:5px solid transparent;border-left-color:var(--wire);border-right:0}

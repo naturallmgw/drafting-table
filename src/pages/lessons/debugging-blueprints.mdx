@@ -1,0 +1,174 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Debugging Blueprints"
+sheet: b
+module: b5
+meta: about 75 minutes · after lesson 2-4 · 5-question quiz · 3 exercises
+lede: "Every Blueprint breaks sometimes. You'll learn a calm, repeatable way to find out why: print and log, breakpoints and stepping, watching values, choosing which instance to debug, reading Accessed None errors in the Message Log, catching infinite loops, and recording behaviour over time with the Visual Logger. Then you'll hunt five planted bugs in a broken level."
+video: z4nvASxySwg
+videoNote: "A beginner-friendly tour of Unreal's debugging tools: print strings, breakpoints and stepping through Blueprints. Watch it, then use the same tools on the broken level below."
+more:
+  - WjOxc34jHiI
+next:
+  href: lessons/puzzle-room/
+  label: "Next: Blueprint project, a puzzle room"
+---
+import Fig from '../../components/Fig.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Ask one question at a time
+
+<Fig name="b5-tools" wide caption="Each debugging tool answers a particular question. Start with the question your symptom raises, pick the tool for it, and you'll find most bugs in minutes." />
+
+A good debugging loop:
+
+1. **Reproduce** the bug reliably. "The door sometimes doesn't open" → "the door doesn't open if I step on the switch twice quickly".
+2. **Ask the smallest question** that splits the problem in half. "Does the switch's overlap fire?" If yes, the bug is after it; if no, before.
+3. **Answer it with a tool**, not a guess.
+4. **Fix one thing**, then check the original symptom is gone.
+
+## <span class="sec-tag">Step 1</span>Print String and the Output Log
+
+**Print String** shows text on screen and writes it to the **Output Log** (Window > Output Log). The quickest "did this run?" check there is.
+
+- Give important prints a **Key** so they update in place instead of piling up.
+- Set **Duration** to 0 on Tick prints so they show for a frame only.
+- In the Output Log, filter by `LogBlueprintUserMessages` to see only your prints, with the Blueprint's name in front of each.
+- Use **Append** or **Format Text** to print several values at once: `Format Text "Health {0} of {1}"`.
+
+Prints are disabled in shipping builds, so leaving a few in is harmless, but clean them up when the bug is fixed so the screen stays readable.
+
+## <span class="sec-tag">Step 2</span>Breakpoints and stepping
+
+<Steps title="Stop the game at a node">
+
+1. Open a Blueprint, select a node, and press <kbd>F9</kbd>. A red dot appears: a **breakpoint**.
+2. Play. When execution reaches the node, the game freezes, the editor jumps to the graph, and the node has a red arrow.
+3. **Hover over any pin** to see its value at this moment.
+4. Step with the toolbar buttons (or keys): **Step Over** (<kbd>F10</kbd>) runs the current node and stops at the next; **Step Into** (<kbd>F11</kbd>) goes inside a function call; **Step Out** (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F11</kbd>) finishes the function.
+5. **Resume** (<kbd>F5</kbd>) continues until the next breakpoint.
+
+</Steps>
+
+Right-click a pin and choose **Watch This Value**: it appears in the **Blueprint Debugger** (Tools > Debug > Blueprint Debugger) with its current value, along with the **call stack** (which event led here). Watches update whenever execution stops.
+
+<Callout kind="tip" title="Which coin are you looking at?">
+With twenty coins in the level, a breakpoint in `BP_Coin` stops for whichever one runs first. The **Debug Object** dropdown in the Blueprint editor's toolbar picks one instance: the graph then shows that coin's values, and lights up its exec wires as they run. Select a coin in the level while playing to choose it quickly.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Accessed None
+
+The most common Blueprint error:
+
+> Blueprint Runtime Error: "Accessed None trying to read property TargetDoor". Node: Open Graph: EventGraph Function: Execute Ubergraph BP_Switch Blueprint: BP_Switch
+
+It means a node tried to use an object reference that was empty (**None**). When you stop playing, the **Message Log** lists each error with a link straight to the node.
+
+The cause is always one of:
+
+| Cause | Example | Fix |
+|---|---|---|
+| Never set | An Instance Editable reference left empty | Fill it in the level; guard with **Is Valid** |
+| Not set *yet* | Used in BeginPlay, but another actor sets it later | Set it before use, or wait for an event that says it's ready |
+| Destroyed | The coin was destroyed, then a timer on it fired | Clear timers in **End Play**; check **Is Valid** |
+| Failed cast used anyway | Cast failed but the result was still wired on | Use the cast's success pin only |
+
+## <span class="sec-tag">Step 4</span>Infinite loops and slow graphs
+
+A While Loop that never becomes false, or two events calling each other forever, freezes the game. Unreal stops it after a million loop iterations and reports **Infinite loop detected** with the node. If the editor hangs entirely, press **Pause** in the editor toolbar to break in.
+
+For slow graphs, the console's `stat game` and `stat unit` show whether the game thread is the problem, and **Unreal Insights** (lesson 10-1) shows which Blueprint functions take the time.
+
+## <span class="sec-tag">Step 5</span>Seeing behaviour over time
+
+Some bugs are about *when*. The AI turned the wrong way two seconds ago; a physics object jittered for a moment. **Visual Logger** records what happened each frame, so you can scrub back.
+
+<BP name="BP_Guard" graph="Event Graph" rows={[
+  ['ev:Event Tick', 'fn:VisLog Text|Text: Format Text "State {0}" CurrentState|Category: Guard', 'fn:VisLog Location|Location: TargetLocation|Radius: 30|Color: Red'],
+]} note="Open <b>Tools > Debug > Visual Logger</b>, press <b>Start</b>, play, then stop: drag the timeline to see each frame's text and shapes, drawn in the level." />
+
+For quick visual checks, **Draw Debug Line**, **Draw Debug Sphere** and **Draw Debug String** draw into the world for a set duration. Traces (line traces, sphere traces) have a **Draw Debug Type** pin that shows the trace and its hit.
+
+## <span class="sec-tag">Build it</span>Five planted bugs
+
+Build this small level, then fix each bug using the tools above. Each bug is described as a player would report it.
+
+<Steps title="Set up the broken level">
+
+1. Place three `BP_Coin`s (lesson 2-1), a `BP_Switch` linked to a `BP_Door` (lessons 2-3 and 2-4) and a `BP_Countdown` (lesson 2-4).
+2. Now break them, exactly like this:
+   - In `BP_Coin`, remove the **× Delta Seconds** from the spin.
+   - In `BP_Switch`, delete the door from its **Targets** array on one placed switch only.
+   - In `BP_Door`, change the Timeline's Update wire to **Finished**.
+   - In `BP_Countdown`, delete the **Clear and Invalidate Timer** node.
+   - In `BP_Coin`, move **Destroy Actor** before **Add Score**.
+3. Save, and pretend you didn't do any of that.
+
+</Steps>
+
+| Report | Question to ask | Tool |
+|---|---|---|
+| "Coins spin faster on my gaming PC" | What's the rotation per frame? | Breakpoint on the rotation, hover Delta Rotation |
+| "One switch does nothing" | Did the switch run, and what's in Targets? | Debug Object on that switch, watch Targets |
+| "The door teleports open" | Which Timeline pin drives the movement? | Read the graph; Step Over through it |
+| "The timer goes negative" | Does anything stop the timer? | Print SecondsLeft with a Key |
+| "Coins vanish but the score doesn't go up" | Does Add Score run? | Breakpoint on Add Score; Message Log for Accessed None |
+
+The answers are in the exercises below, but try each one with the tools first.
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does "Accessed None" mean?', o:['A variable has the value 0','A node tried to use an object reference that was empty','The Blueprint failed to compile','A cast succeeded'], a:1, w:'Something referenced nothing: never set, not set yet, destroyed, or a failed cast.'},
+  {q:'A breakpoint in BP_Coin keeps stopping on the wrong coin. What helps?', o:['Delete the other coins','Choose the coin in the Debug Object dropdown','Use Delay','Restart the editor'], a:1, w:'Debug Object picks which instance the graph shows and stops for.'},
+  {q:'Which key steps into a function call while paused at a breakpoint?', o:['F9','F10','F11','F5'], a:2, w:'F9 toggles a breakpoint, F10 steps over, F11 steps into, F5 resumes.'},
+  {q:'How do you stop a Print String on Tick from flooding the screen?', o:['Give it a Key so it replaces itself','Use a longer duration','Print to log only','You can\'t'], a:0, w:'With a Key, each new message replaces the previous one with the same key.'},
+  {q:'Which tool lets you scrub back through what an AI did over time?', o:['Print String','Message Log','Visual Logger','Size Map'], a:2, w:'The Visual Logger records per-frame text and shapes you can replay.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Answers to bugs 1 to 3
+
+Explain and fix the first three planted bugs.
+
+<details>
+<summary>Show a solution</summary>
+
+1. **Coins spin faster on fast PCs.** At a breakpoint on Add Actor Local Rotation, Delta Rotation's yaw is 120 every frame: degrees per frame, not per second. Multiply by **Delta Seconds** again.
+2. **One switch does nothing.** Choose that switch in **Debug Object** and watch `Targets`: it's empty. The bug isn't in the Blueprint at all; it's the placed instance's setting. Fill it in, and consider printing a warning in BeginPlay when `Targets` is empty, so the next designer sees it.
+3. **The door teleports open.** Movement is wired to **Finished**, which fires once with Alpha 1. Wire Set Relative Location to **Update**.
+</details>
+
+### 2. Answers to bugs 4 and 5
+
+Explain and fix the last two.
+
+<details>
+<summary>Show a solution</summary>
+
+4. **The timer goes negative.** A printed `SecondsLeft` with a Key shows 0, −1, −2... Nothing stops the looping timer. Put back **Clear and Invalidate Timer by Handle** in the `≤ 0` branch.
+5. **Coins vanish without scoring.** A breakpoint on Add Score never hits, and after stopping, the Message Log may show an Accessed None. Destroy Actor ran first; the coin is gone before it can call Add Score (or the call happens on a dying actor). Put **Destroy Actor** last.
+
+Notice that bug 5 looks like "scoring is broken" but the scoring code was fine. The question "does Add Score run?" found it immediately.
+</details>
+
+### 3. A debug toggle
+
+Add a console-style toggle: pressing <kbd>F1</kbd> shows each coin's `Points` floating above it.
+
+<details>
+<summary>Show a solution</summary>
+
+In the level or a manager Blueprint, flip a Boolean and draw debug strings on Tick while it's on:
+
+<BP name="BP_DebugManager" graph="Event Graph" rows={[
+  ['ev:Keyboard Event: F1', 'var:Set ShowDebug|NOT ShowDebug', 'fn:Get All Actors Of Class|BP_Coin', 'var:Set Coins'],
+  ['ev:Event Tick', 'flow:Branch|ShowDebug', 'ma:For Each Loop|Coins', 'fn:Draw Debug String|Text: Points|Location: (0,0,60) above|Duration: 0'],
+]} />
+
+The search runs once per key press, not every frame. Debug toggles like this are cheap to build and save hours on bigger projects; lesson 10-4 turns them into proper console commands and editor tools.
+</details>

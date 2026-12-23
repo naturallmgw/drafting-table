@@ -19,7 +19,7 @@ LES, FIGS = ROOT / 'src/pages/lessons', ROOT / 'src/figs'
 STUBS = ROOT / 'tools/stubs'
 CODE = re.compile(r'<Code\b([^>]*)>(.*?)</Code>', re.S)
 FENCE = re.compile(r'```cpp[^\n]*\n(.*?)\n```', re.S)
-VIDEOS = set(re.findall(r"^\s*'?([\w-]{11})'?\s*:", (ROOT / 'src/data/videos.js').read_text(), re.M))
+VIDEOS = set(re.findall(r"^\s*['\"]?([\w-]{11})['\"]?\s*:", (ROOT / 'src/data/videos.js').read_text(), re.M))
 WORK = pathlib.Path(tempfile.gettempdir()) / 'dt-check'
 FLAGS = ['g++', '-std=c++20', '-fsyntax-only', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
          '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-comment', '-Wno-missing-field-initializers', '-I']

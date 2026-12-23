@@ -1,0 +1,206 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Your first Blueprint: events, variables and functions"
+sheet: b
+module: b1
+meta: about 90 minutes · after Sheet 1 · 5-question quiz · 3 exercises
+lede: "Blueprints are Unreal's visual scripting: nodes joined by wires instead of lines of code. You'll learn events, execution and data wires, variables and their types, functions and macros, and how BeginPlay, Tick and the Construction Script differ. You'll build a coin that spins, bobs, gives the player points when touched, and plays a sound, with every number editable in the Details panel."
+video: PmsPqqiVF0Q
+videoNote: "A beginner's guide to Blueprint variables: making them, choosing types, getting and setting them. Variables are half of this lesson; the other half is events and functions."
+more:
+  - Bss3toYclJA
+next:
+  href: lessons/blueprint-logic/
+  label: "Next: Blueprint logic"
+---
+import Fig from '../../components/Fig.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Two kinds of wire
+
+<Fig name="b1-wires" wide caption="An <b>event</b> (red) starts a chain. <b>Exec wires</b> (white) decide the order things happen. <b>Data wires</b> (coloured by type) carry values into pins. <b>Pure nodes</b> (green) have no exec pins and are calculated when their result is needed." />
+
+A Blueprint graph reads like a recipe:
+
+1. Something happens: an **event**. The game starts (`BeginPlay`), a frame passes (`Tick`), the player touches something (`OnComponentBeginOverlap`), a key is pressed.
+2. The **exec wire** from that event runs nodes one after another: move this, set that, play a sound.
+3. **Data wires** feed each node the values it needs, from variables, other nodes or the event itself.
+
+Read graphs by following the white wire from the event. When you write C++ later (Sheet 3), every exec chain is a function body, every data wire is an expression, and every pure node is a function call that returns a value.
+
+## <span class="sec-tag">Step 1</span>A Blueprint class
+
+<Steps title="Create BP_Coin">
+
+1. In `MyGame/Blueprints`, right-click > **Blueprint Class** > **Actor**. Name it `BP_Coin`.
+2. In the Components panel, add a **Static Mesh** called `Mesh`. Use `Shape_Cylinder`, scaled to `0.6, 0.6, 0.08`, and rotate it 90° in pitch so it stands on edge. Give it a gold material (Starter Content's `M_Metal_Gold`).
+3. Set `Mesh`'s collision preset to **OverlapAllDynamic**, so the player walks through it and overlaps fire.
+4. Don't add a **Rotating Movement** component yet: you'll spin the coin yourself first, to learn how. Exercise 1 compares the two.
+5. **Compile** and **Save**.
+
+</Steps>
+
+The Blueprint editor has five areas you'll use constantly: **Components** (top left), **My Blueprint** (variables, functions, graphs; bottom left), the **graph** in the middle, **Details** (right: settings of whatever's selected, including variables), and the toolbar with **Compile**, **Save**, **Class Settings** and **Class Defaults**.
+
+## <span class="sec-tag">Step 2</span>Variables
+
+Variables hold values that belong to this Blueprint. Make three in **My Blueprint > Variables > +**:
+
+| Name | Type | Default | Instance Editable |
+|---|---|---|---|
+| `SpinSpeed` | Float | 120 | yes |
+| `BobHeight` | Float | 15 | yes |
+| `Points` | Integer | 10 | yes |
+
+Common variable types and their wire colours: **Boolean** (red, true/false), **Integer** (teal, whole numbers), **Float** (green, decimals), **String** and **Text** (pink), **Vector** (gold, X Y Z), **Rotator** (purple), **Transform** (orange), and **Object references** (blue, pointing at an actor or component).
+
+Ticking **Instance Editable** (the eye icon) puts the variable in each placed coin's Details panel, as lesson 1-3 did with the lamp colour. Set its **Category** to `Coin` so they group neatly. Hover text comes from the variable's **Description** field: write one, your future self will thank you.
+
+<Callout kind="tip" title="Get and set">
+Drag a variable into the graph and choose **Get** (a pure node that reads it) or **Set** (an exec node that writes it). <kbd>Ctrl</kbd>-drag makes a Get and <kbd>Alt</kbd>-drag makes a Set directly.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Spin it with Tick
+
+**Event Tick** runs once every frame, with **Delta Seconds**: how long the last frame took. Multiplying a speed by Delta Seconds makes motion frame-rate independent: 120 degrees per second whether the game runs at 30 or 144 frames per second.
+
+<BP name="BP_Coin" graph="Event Graph" rows={[
+  ['ev:Event Tick|Delta Seconds', 'fn:Add Actor Local Rotation|Delta Rotation: Make Rotator(Yaw = SpinSpeed × Delta Seconds)'],
+]} note="Without × Delta Seconds, the coin would spin 120 degrees per <i>frame</i>: twice as fast on a 120 Hz monitor as on a 60 Hz one." />
+
+Compile, place a few coins in your courtyard, press Play. They spin.
+
+## <span class="sec-tag">Step 4</span>Bob it with a function
+
+Bobbing needs the coin's starting height, so store it at **BeginPlay**, which runs once when the actor enters the game.
+
+<BP name="BP_Coin" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'var:Set StartLocation|Get Actor Location'],
+]} note="Make <code>StartLocation</code> a Vector variable first (not Instance Editable: it's for the coin's own use)." />
+
+Now a **function**: a named, reusable graph with inputs and outputs. In **My Blueprint**, press **+** next to **Functions** and name it `BobOffset`. In its Details, add an input `Time` (Float) and an output `Offset` (Float). Tick **Pure**, because it only calculates; it changes nothing.
+
+<BP name="BP_Coin" graph="Function: BobOffset (pure)" rows={[
+  ['fn:BobOffset (entry)|Time', 'pure:Sin (Radians)|Time × 2', 'pure:× BobHeight', 'fn:Return Node|Offset'],
+]} />
+
+And use it on Tick, after the spin:
+
+<BP name="BP_Coin" graph="Event Graph" rows={[
+  ['ev:Event Tick|Delta Seconds', 'fn:Add Actor Local Rotation|Yaw = SpinSpeed × Delta Seconds', 'fn:Set Actor Location|New Location: StartLocation + (0, 0, BobOffset(Get Game Time in Seconds))'],
+]} note="Exec wires chain: Tick runs the rotation, then the location. A sine wave goes smoothly between −1 and 1, so the coin moves BobHeight centimetres up and down." />
+
+<Callout kind="core" title="Functions, events and macros">
+<b>Functions</b> run immediately and return; they can have outputs and local variables, but can't contain <b>Delay</b> or other latent nodes. <b>Custom events</b> (right-click > Add Custom Event) have no outputs but can be called from elsewhere, delayed and used with timers. <b>Macros</b> are pasted into the graph where used; they can have several exec outputs (like a Branch). Use functions by default, events for things that happen over time or are called from other Blueprints, and macros rarely.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Collecting the coin
+
+<BP name="BP_Coin" graph="Event Graph" rows={[
+  ['ev:On Component Begin Overlap (Mesh)|Other Actor', 'flow:Branch|Condition: Other Actor == Get Player Pawn (0)', 'fn:Play Sound at Location|Sound: PickupSound|Location: Get Actor Location', 'fn:Print String|Format Text "+{0} points" (Points)', 'fn:Destroy Actor'],
+]} note="Add a <code>PickupSound</code> variable of type Sound Base (Starter Content has <code>Collapse01</code> and others), Instance Editable. Destroy Actor removes the coin from the level." />
+
+The score has to live somewhere that survives the coin being destroyed. For now, keep it on the player character:
+
+<Steps title="Give the player a score">
+
+1. Open the template's `BP_ThirdPersonCharacter` (in `ThirdPerson/Blueprints`).
+2. Add an Integer variable `Score`.
+3. Add a function `AddScore` with an Integer input `Amount`: **Set Score** to `Score + Amount`, then **Print String** the new total.
+4. In `BP_Coin`, after the Branch, **Cast To BP_ThirdPersonCharacter** with **Other Actor** as the object, and call **AddScore** with `Points` on the result. Lesson 2-3 shows how to do this without the cast.
+
+</Steps>
+
+<BP name="BP_Coin" graph="Event Graph (collecting, final)" rows={[
+  ['ev:On Component Begin Overlap (Mesh)|Other Actor', 'fn:Cast To BP_ThirdPersonCharacter|Object: Other Actor', 'fn:Add Score|Target: As BP Third Person Character|Amount: Points', 'fn:Play Sound at Location|PickupSound', 'fn:Destroy Actor'],
+]} note="If the cast fails (a physics ball rolled into the coin, say), its <b>Cast Failed</b> exec pin fires instead and nothing else happens. That replaces the Branch."/>
+
+## <span class="sec-tag">Step 6</span>BeginPlay, Tick and the Construction Script
+
+| Runs | When | Good for |
+|---|---|---|
+| **Construction Script** | In the editor whenever placed or changed, and on spawn | Setting up looks from Instance Editable variables |
+| **Event BeginPlay** | Once, when the game starts or the actor is spawned | Remembering start values, binding to events, starting timers |
+| **Event Tick** | Every frame | Smooth continuous motion; avoid for anything else |
+| **Event End Play** | When the actor is destroyed or the level ends | Cleaning up |
+
+Tick is easy and therefore overused. A hundred coins each ticking is fine; ten thousand actors ticking for no reason is a common reason games run slowly. Turn Tick off on Blueprints that don't need it (**Class Defaults > Actor Tick > Start with Tick Enabled**), and prefer timers and events (lesson 2-4).
+
+## <span class="sec-tag">Build it</span>A coin trail
+
+<Steps title="Finish the coins">
+
+1. Make a gold `Points` 10 coin and a rare one: place a coin, set its `Points` to 50, its `SpinSpeed` to 360 and scale it up a little.
+2. Lay a trail of coins around your courtyard leading up the staircase from lesson 1-4.
+3. Play, collect them, and watch the score print.
+4. Commit.
+
+</Steps>
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Coin spins at different speeds on different PCs | Rotation not multiplied by Delta Seconds | Multiply by Delta Seconds |
+| Coin flies off upwards | Adding the offset to the *current* location every frame | Add it to `StartLocation`, set once at BeginPlay |
+| Overlap never fires | Mesh collision blocks, or doesn't generate overlaps | Preset **OverlapAllDynamic**; Generate Overlap Events on |
+| "Accessed None" error after collecting | Something used the coin after Destroy Actor | Destroy last, after everything else |
+| Variables don't appear on the placed coin | Not Instance Editable, or not compiled | Click the eye icon; Compile |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What do the white wires between nodes represent?', o:['Data values','The order in which nodes run (execution)','Comments','Collision'], a:1, w:'Exec wires carry "do this next"; coloured wires carry values.'},
+  {q:'Why multiply the spin by Delta Seconds?', o:['To make it random','So the speed is per second, not per frame, and the same on any frame rate','Unreal requires it for rotations','To save memory'], a:1, w:'Delta Seconds is the frame time; speed × time gives the change this frame.'},
+  {q:'What makes a function Pure?', o:['It uses no variables','It has no exec pins: it only calculates and returns values','It runs on Tick','It is written in C++'], a:1, w:'Pure functions change nothing; they\'re called whenever something needs their output.'},
+  {q:'Which can contain a Delay node?', o:['A function','A pure function','A custom event in the Event Graph','The Construction Script'], a:2, w:'Latent nodes such as Delay work in event graphs, not inside functions.'},
+  {q:'You want each placed coin to show its own Points value in the Details panel. What do you tick?', o:['Pure','Instance Editable','Replicated','Private'], a:1, w:'Instance Editable exposes the variable on every placed instance.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Rotating Movement instead of Tick
+
+Replace the Tick spin with a **Rotating Movement** component. What's better about it?
+
+<details>
+<summary>Show a solution</summary>
+
+Add **Rotating Movement** to `BP_Coin`, set its **Rotation Rate** to X 0, Y 0, Z 120 (the Details panel shows rotators as X = roll, Y = pitch, Z = yaw), and delete the Add Actor Local Rotation node.
+
+Better: it's built into the engine (C++, so cheaper), it's one setting instead of four nodes, and it can be paused by deactivating the component. The bob still needs the Tick graph, or a **Timeline** (lesson 2-4) that loops. For many simple spinning, bobbing pickups, engine components and timelines beat Tick.
+</details>
+
+### 2. A magnet
+
+Make coins within 300 cm fly towards the player.
+
+<details>
+<summary>Show a solution</summary>
+
+On Tick, check the distance, and if close, move towards the player smoothly:
+
+<BP name="BP_Coin" graph="Event Graph" rows={[
+  ['ev:Event Tick|Delta Seconds', 'flow:Branch|Get Distance To (Get Player Pawn) < 300', 'fn:Set Actor Location|VInterp To(Current: Get Actor Location, Target: Player Location, Delta: Delta Seconds, Speed: 6)'],
+  ['#false', 'fn:(the spin and bob from Step 4)'],
+]} />
+
+**VInterp To** moves a fraction of the remaining distance each frame, so the coin speeds up as it's pulled in. Once it touches the player, the overlap collects it as before. Because the bob would fight the magnet, only bob when not attracted (the Branch's False pin).
+</details>
+
+### 3. A coin counter on the level
+
+Print "All coins collected!" when the last coin in the level is picked up.
+
+<details>
+<summary>Show a solution</summary>
+
+In the character's `AddScore`, after adding, count what's left:
+
+<BP name="BP_ThirdPersonCharacter" graph="Function: AddScore" rows={[
+  ['fn:AddScore (entry)|Amount', 'var:Set Score|Score + Amount', 'fn:Get All Actors Of Class|BP_Coin', 'flow:Branch|Length of Out Actors ≤ 1', 'fn:Print String|"All coins collected!"'],
+]} />
+
+`≤ 1` because the coin being collected hasn't been destroyed yet when AddScore runs. **Get All Actors Of Class** searches the whole level, so it's fine once per pickup but not every frame. Lesson 2-3 shows a cleaner design with an event dispatcher, and lesson 4-1 moves the score to where it belongs, the Game State.
+</details>

@@ -1,0 +1,191 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Blueprint logic: branches, loops, arrays, structs and enums"
+sheet: b
+module: b2
+meta: about 2 hours · after lesson 2-1 · 5-question quiz · 3 exercises
+lede: "Real logic needs decisions, repetition and data with shape. You'll use Branch, Sequence, Select and Switch, loop over arrays, and make your own enums and structs. Then you'll build two things with them: a traffic light that cycles through its states on timers, and a scoreboard that keeps a sorted top five. You'll also keep big graphs readable with functions, comments, reroute nodes and local variables."
+video: 8Vro7w6_JFg
+videoNote: "A focused tutorial on enumerations: making one, switching on it, and using it to drive behaviour. The traffic light in this lesson is built on exactly that."
+next:
+  href: lessons/blueprint-communication/
+  label: "Next: Blueprint communication"
+---
+import Fig from '../../components/Fig.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>States and records
+
+<Fig name="b2-states" wide caption="An <b>enum</b> lists the states something can be in; a <b>Switch</b> node gives each state its own exec pin. A <b>struct</b> bundles related values into one type, and an <b>array</b> of structs is a table." />
+
+## <span class="sec-tag">Step 1</span>Decisions
+
+| Node | Does | Like C++'s |
+|---|---|---|
+| **Branch** | Runs True or False depending on a Boolean | `if (...) else` |
+| **Sequence** | Runs Then 0, Then 1, Then 2... one after another | several statements in order |
+| **Switch on Int / String / Name / Enum** | Runs the pin that matches the value | `switch` |
+| **Select** (pure) | Returns one of several values, chosen by an index, bool or enum | `cond ? a : b`, or an array lookup |
+| **Do Once** | Lets execution through only the first time, until reset | a `bool` flag |
+| **Gate** | Lets execution through while open | a flag checked each time |
+| **Flip Flop** | Alternates between A and B | toggling a bool |
+| **Is Valid** | Runs Is Valid or Is Not Valid for an object reference | `if (IsValid(x))` |
+
+**Select** is underused. To pick a light colour by state, one Select node with four colour inputs is far neater than four Branches.
+
+## <span class="sec-tag">Step 2</span>An enum and a traffic light
+
+<Steps title="Make the enum and the light">
+
+1. In `MyGame/Blueprints/Data`, right-click > **Blueprint > Enumeration**. Name it `ELightState`. Add four entries: `Green`, `Amber`, `Red`, `RedAmber`.
+2. Make `BP_TrafficLight`: an Actor with a thin pole and three spheres, `LampRed`, `LampAmber`, `LampGreen`. Give each its own point light child, or an emissive material (lesson 8-1 explains emissive).
+3. Add a variable `State` of type `ELightState`, Instance Editable, default `Red`.
+4. Add a Float **Map** variable `Durations`: key type `ELightState`, value type Float. Fill in Green 6, Amber 2, Red 5, RedAmber 1. (A map is a lookup table: give it a key, get a value.)
+
+</Steps>
+
+A function shows the right lamps for the current state:
+
+<BP name="BP_TrafficLight" graph="Function: ShowState" rows={[
+  ['fn:ShowState (entry)', 'fn:Set Visibility|Target: LampRed|New Visibility: State == Red OR State == RedAmber', 'fn:Set Visibility|Target: LampAmber|State == Amber OR State == RedAmber', 'fn:Set Visibility|Target: LampGreen|State == Green'],
+]} note="Each lamp is on in certain states. Comparing enums with <b>==</b> gives Booleans; <b>OR</b> combines them." />
+
+And an event moves to the next state, then sets a timer for that state's duration:
+
+<BP name="BP_TrafficLight" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:ShowState', 'fn:Set Timer by Event|Event: NextState|Time: Durations.Find(State)|Looping: ☐'],
+  ['ev:Custom Event: NextState', 'flow:Switch on ELightState|Selection: State'],
+  ['#Green', 'var:Set State|Amber'],
+  ['#Amber', 'var:Set State|Red'],
+  ['#Red', 'var:Set State|RedAmber'],
+  ['#RedAmber', 'var:Set State|Green'],
+  ['#all four then', 'fn:ShowState', 'fn:Set Timer by Event|Event: NextState|Time: Durations.Find(State)'],
+]} note="Wire all four Set State outputs into one ShowState node. The timer is not looping: each state sets its own new timer for its own length, which is how the light gets different durations." />
+
+Place a few lights in the courtyard, each starting in a different state. They cycle independently, and nothing runs on Tick.
+
+<Callout kind="tip" title="Select instead of Switch">
+For simple "this value for that state" lookups, use **Select**: right-click a pin and search `Select`, then plug `State` into its **Index**. It grows one input per enum value. Picking a light colour or an icon this way is one node.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Arrays, loops and maps
+
+Any variable can become an **array** (a list) by clicking the icon next to its type and choosing **Array**. Also **Set** (unique values, no order) and **Map** (key → value).
+
+| Node | Does |
+|---|---|
+| **Add** / **Add Unique** | Appends an item (Add Unique skips duplicates) |
+| **Get (a copy)** / **Get (a ref)** | Item at an index; *a ref* lets you change it in place |
+| **Length**, **Last Index**, **Is Empty** | Size checks |
+| **Remove Index** / **Remove Item** | Deletes |
+| **Find**, **Contains** | Searches |
+| **For Each Loop** | Runs the loop body once per item, with **Array Element** and **Array Index**, then **Completed** |
+| **For Each Loop with Break** | Same, but you can stop early |
+| **For Loop** / **While Loop** | Count from one number to another / repeat while true |
+
+<Callout kind="warn" title="Loops run in one frame">
+A For Each Loop over ten thousand items, or a While Loop that never ends, freezes the game until it finishes. Unreal stops an infinite loop after a million iterations with an error. Keep loops short; spread long work over frames with timers.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>A struct and a scoreboard
+
+<Steps title="Make the struct">
+
+1. Right-click > **Blueprint > Structure**. Name it `FPlayerScore` (struct names start with F by convention; the editor may show it as `PlayerScore`).
+2. Give it three members: `Name` (Text), `Score` (Integer), `Time` (Float).
+
+</Steps>
+
+Make `BP_Scoreboard`, an Actor with an array variable `Entries` of `FPlayerScore` and a function `AddEntry` that inserts a new score in sorted order and keeps only five:
+
+<BP name="BP_Scoreboard" graph="Function: AddEntry" rows={[
+  ['fn:AddEntry (entry)|NewEntry: FPlayerScore', 'var:Set local InsertAt|Length(Entries)'],
+  ['#then', 'ma:For Each Loop with Break|Array: Entries', 'flow:Branch|Break FPlayerScore(Array Element).Score < NewEntry.Score', 'var:Set local InsertAt|Array Index', 'flow:Break'],
+  ['#Completed', 'fn:Insert|Target: Entries|Item: NewEntry|Index: InsertAt', 'flow:Branch|Length(Entries) > 5', 'fn:Remove Index|Target: Entries|Index: 5'],
+]} note="<code>InsertAt</code> is a <b>local variable</b> (My Blueprint > Local Variables when the function is open): it only exists while the function runs. <b>Break FPlayerScore</b> splits a struct into its members; right-click a struct pin and choose <b>Split Struct Pin</b> for the same result." />
+
+Try it from BeginPlay with a few made-up entries (use **Make FPlayerScore** to build each), then print them in order:
+
+<BP name="BP_Scoreboard" graph="Function: PrintBoard" rows={[
+  ['fn:PrintBoard (entry)', 'ma:For Each Loop|Array: Entries', 'fn:Print String|Format Text "{0}. {1}  {2}" (Index + 1, Name, Score)'],
+]} />
+
+<Callout kind="core" title="Copies and references">
+**Get (a copy)** gives you a copy of the struct: changing it does not change the array. To change an entry in place, use **Get (a ref)** then **Set Members in FPlayerScore**. This copy-or-reference choice is everywhere in Unreal; in C++ it's the difference between `FPlayerScore Entry` and `FPlayerScore& Entry`.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Keeping graphs readable
+
+Big graphs become spaghetti quickly. Habits that keep them readable:
+
+- **Collapse to function**: select nodes, right-click > **Collapse to Function**. Name it after what it does.
+- **Comments**: select nodes and press <kbd>C</kbd> to draw a comment box. Say *why*, not *what*.
+- **Reroute nodes**: double-click a wire to add a joint and route it tidily.
+- **Straighten**: select nodes and press <kbd>Q</kbd> to straighten wires.
+- **Local variables** inside functions instead of long wires back to the entry node.
+- **Pure nodes are re-run each time they're used.** If a pure node does something slow (like Get All Actors Of Class) and feeds three nodes, it runs three times. Store the result in a local variable once.
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does a Sequence node do?', o:['Runs a random output','Runs Then 0, then Then 1, and so on, in order','Repeats forever','Waits between outputs'], a:1, w:'Sequence runs its outputs one after another in the same frame.'},
+  {q:'Why does the traffic light set a non-looping timer every state?', o:['Looping timers don\'t exist','Each state has a different duration, so each sets its own timer','To save memory','Because of Tick'], a:1, w:'A looping timer would use the same duration every time.'},
+  {q:'You change a member of a struct you got with Get (a copy). What happens to the array?', o:['It changes too','Nothing: you changed a copy','The array is cleared','The game crashes'], a:1, w:'Use Get (a ref) and Set Members to change it in place.'},
+  {q:'A pure node that is slow feeds three other nodes. How many times does it run?', o:['Once','Three times','Never','Once per frame'], a:1, w:'Pure nodes run each time their output is used. Cache the result in a variable.'},
+  {q:'Which is the best fit for "the score text colour depends on the light state"?', o:['Four Branch nodes','A Select node driven by the enum','A For Each Loop','A Delay'], a:1, w:'Select returns one of several values chosen by the enum, in one node.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Pedestrian button
+
+Add a button (a box trigger) that, when the player steps on it during Green, shortens the remaining green time to one second.
+
+<details>
+<summary>Show a solution</summary>
+
+Keep the timer's handle: **Set Timer by Event** returns a **Timer Handle**; store it in a variable `LightTimer`. Then:
+
+<BP name="BP_TrafficLight" graph="Event Graph" rows={[
+  ['ev:On Component Begin Overlap (Button)', 'flow:Branch|State == Green AND Get Timer Remaining Time by Handle(LightTimer) > 1', 'fn:Clear and Invalidate Timer by Handle|LightTimer', 'fn:Set Timer by Event|NextState|Time: 1.0|→ Set LightTimer'],
+]} />
+
+The extra condition stops the button from *lengthening* green when less than a second is left. Timer handles are how you pause, clear or inspect a running timer.
+</details>
+
+### 2. Ties and time
+
+Change `AddEntry` so equal scores are ordered by time: the faster run ranks higher.
+
+<details>
+<summary>Show a solution</summary>
+
+The comparison becomes "the new entry beats this one if its score is higher, or the scores are equal and its time is lower":
+
+<BP name="BP_Scoreboard" graph="Function: Beats (pure)" rows={[
+  ['fn:Beats (entry)|A: FPlayerScore|B: FPlayerScore', 'pure:A.Score > B.Score OR (A.Score == B.Score AND A.Time < B.Time)', 'fn:Return Node|Result'],
+]} />
+
+Use `Beats(NewEntry, Array Element)` in the Branch. Moving the rule into its own pure function makes it easy to read and test; Sheet 3 does the same in C++ with a sort predicate.
+</details>
+
+### 3. Find the closest lamp
+
+You have an array of `BP_StreetLamp` references. Find the one closest to the player in a single loop.
+
+<details>
+<summary>Show a solution</summary>
+
+Keep the best so far in local variables:
+
+<BP name="BP_LampFinder" graph="Function: ClosestLamp" rows={[
+  ['fn:ClosestLamp (entry)|Lamps: array', 'var:Set Best = None|Set BestDist = 1e9'],
+  ['#then', 'ma:For Each Loop|Lamps', 'pure:Get Distance To|Array Element → Player', 'flow:Branch|Distance < BestDist', 'var:Set BestDist, Set Best = Array Element'],
+  ['#Completed', 'fn:Return Node|Best'],
+]} />
+
+Starting `BestDist` very high means the first lamp always wins the first comparison. This "best so far" loop is one of the most common patterns in game code: closest enemy, highest score, cheapest item.
+</details>

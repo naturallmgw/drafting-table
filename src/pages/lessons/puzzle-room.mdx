@@ -1,0 +1,190 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Blueprint project: a puzzle room"
+sheet: b
+module: b6
+meta: about 3 hours · after lessons 2-1 to 2-5 · 5-question quiz · 3 exercises
+lede: "Time to make a small game with only Blueprints. You'll plan an escape room on paper, then build its pieces as reusable Blueprints: pressure plates that need weight, a caged key, a locked door, a lever sequence puzzle and a player inventory. Everything talks through interfaces and dispatchers, the solved state is saved to disk, and sound and light make it feel finished."
+video: QC90bqKnI2s
+videoNote: "Tinkr Academy builds a key-and-door system in Blueprints. This lesson's locked door works the same way and sits inside a bigger puzzle."
+more:
+  - Rfu4s19TjP4
+next:
+  href: lessons/cpp-setup/
+  label: "Next sheet: C++ in Unreal"
+---
+import Fig from '../../components/Fig.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Plan before you build
+
+<Fig name="b6-plan" wide caption="The room on a one-metre grid, and the order of puzzles. Each piece is its own Blueprint, so you can rearrange the room, or build a second one, without touching the code." />
+
+A small plan saves hours. Before building, write down:
+
+- **The goal**: get out.
+- **The steps**: the six on the right of the plan. Each needs one thing the player didn't have before.
+- **The pieces**: pressure plate, cage, key, locked door, lever, mural, exit door, inventory, save.
+- **How the pieces talk**: plates announce to the cage; the key goes into the player's inventory; the door asks the player for the key; levers announce to a puzzle controller; the controller opens the exit.
+
+Build the room's walls first, as a blockout (lesson 1-4) on the grid, then the pieces one at a time, testing each before moving on.
+
+## <span class="sec-tag">Step 1</span>Pressure plates
+
+A plate is pressed while something heavy is on it: the player, or a physics object with enough mass.
+
+<Steps title="BP_PressurePlate">
+
+1. An Actor with a flat `Plate` mesh and a `Sensor` Box Collision a little above it.
+2. A Float variable `RequiredMass` (Instance Editable, default 40 kg), a Boolean `bPressed`, and an Event Dispatcher `OnPressedChanged` with a Boolean input `bIsPressed`.
+3. On both **Begin Overlap** and **End Overlap** of `Sensor`, call a function `Recheck`.
+
+</Steps>
+
+<BP name="BP_PressurePlate" graph="Function: Recheck" rows={[
+  ['fn:Recheck (entry)', 'fn:Get Overlapping Actors|Target: Sensor', 'ma:For Each Loop', 'var:Add to local TotalMass|Pawn? 80 : Get Mass of root component (if simulating)'],
+  ['#Completed', 'pure:TotalMass ≥ RequiredMass', 'flow:Branch|New value != bPressed', 'var:Set bPressed', 'fn:Call OnPressedChanged|bIsPressed: bPressed', 'fn:Set Relative Location|Plate down 3 cm when pressed'],
+]} note="Players count as 80 kg; physics objects use <b>Get Mass</b> on their primitive component. Only calling the dispatcher when the value <i>changes</i> stops listeners being spammed." />
+
+Make a `BP_Crate` with physics (lesson 1-5) and **Mass** 60 kg so it can hold a plate down, and a `BP_Statue` with physics and a mass of 300 kg that the player can push slowly onto the third plate (characters push physics objects when they walk into them). Tune the masses until it feels right.
+
+## <span class="sec-tag">Step 2</span>The cage listens to the plates
+
+<BP name="BP_KeyCage" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'ma:For Each Loop|Plates (Instance Editable array of BP_PressurePlate)', 'fn:Bind Event to OnPressedChanged|Event: PlateChanged'],
+  ['ev:Custom Event: PlateChanged|bIsPressed', 'fn:Count plates where bPressed', 'flow:Branch|Count == Length(Plates)', 'fn:CageTimeline: Play'],
+  ['#False', 'fn:CageTimeline: Reverse'],
+]} note="The cage rises with a Timeline (lesson 2-4) and drops again if a plate is released. Fill <b>Plates</b> in the level with the three plates." />
+
+## <span class="sec-tag">Step 3</span>A player inventory
+
+The player needs to carry the key. Keep it simple: an array of **Names** on the character, behind an interface so pickups and doors don't need to cast.
+
+<Steps title="BPI_Inventory">
+
+1. Make a Blueprint Interface `BPI_Inventory` with two functions: `AddItem(ItemId: Name)` and `HasItem(ItemId: Name) → bool`. (An interface function with an output must be implemented as a function, not an event.)
+2. On `BP_ThirdPersonCharacter`: add a `Name` array `Items`, implement the interface. `AddItem` does **Add Unique** to `Items`; `HasItem` returns **Contains**.
+
+</Steps>
+
+<BP name="BP_KeyPickup" graph="Event Graph" rows={[
+  ['ev:On Component Begin Overlap|Other Actor', 'fn:Does Object Implement Interface|BPI_Inventory', 'flow:Branch', 'fn:AddItem (Message)|Target: Other Actor|ItemId: KeyId', 'fn:Play Sound 2D|PickupSound', 'fn:Destroy Actor'],
+]} note="<code>KeyId</code> is an Instance Editable Name, for example <code>CellarKey</code>. Different keys can open different doors." />
+
+## <span class="sec-tag">Step 4</span>The locked door
+
+`BP_LockedDoor` is the Timeline door from lesson 2-4 with a lock in front of it. It implements `BPI_Activatable`, so the interact trace from lesson 2-3's exercise works on it.
+
+<BP name="BP_LockedDoor" graph="Event Graph" rows={[
+  ['ev:Event Activate (BPI_Activatable)|Instigator', 'flow:Branch|bUnlocked', 'fn:DoorTimeline: Play'],
+  ['#False', 'fn:HasItem (Message)|Target: Instigator|ItemId: RequiredKey', 'flow:Branch', 'var:Set bUnlocked = true', 'fn:Play Sound at Location|UnlockSound', 'fn:DoorTimeline: Play'],
+  ['#no key', 'fn:Print String|"It\'s locked. There must be a key somewhere."'],
+]} note="Once unlocked, it stays unlocked: the key check only happens the first time." />
+
+## <span class="sec-tag">Step 5</span>The lever sequence
+
+Three levers must be pulled in the order shown on the mural. A **puzzle controller** owns the rule; levers only announce that they were pulled.
+
+<Steps title="Levers and a controller">
+
+1. `BP_Lever`: implements `BPI_Activatable`. On Activate, animates its handle and calls an Event Dispatcher `OnPulled` with its `LeverId` (Integer, Instance Editable: 1, 2, 3).
+2. `BP_LeverPuzzle`: has `Levers` (array of `BP_Lever`), `Solution` (Integer array: 2, 3, 1), `Progress` (Integer array), and `ExitDoor` (Actor reference). It binds to every lever's `OnPulled` at BeginPlay.
+
+</Steps>
+
+<BP name="BP_LeverPuzzle" graph="Event Graph" rows={[
+  ['ev:Custom Event: LeverPulled|LeverId', 'var:Add|Progress ← LeverId', 'flow:Branch|Progress[last] == Solution[Length(Progress) − 1]'],
+  ['#wrong', 'fn:Play Sound 2D|BuzzSound', 'fn:Clear|Progress', 'fn:Reset all levers (Deactivate message)'],
+  ['#right', 'flow:Branch|Length(Progress) == Length(Solution)', 'fn:Activate (Message)|Target: ExitDoor', 'fn:Call OnSolved'],
+]} note="Checking each pull as it happens (not only at the end) lets the room give feedback immediately on a wrong lever." />
+
+Paint the order on the mural: a decal or a texture with three symbols that match symbols on the levers is more satisfying than numbers.
+
+## <span class="sec-tag">Step 6</span>Save the solved state
+
+If the player quits and comes back, a solved room should stay solved. A **SaveGame** Blueprint holds data that can be written to disk.
+
+<Steps title="Save and load">
+
+1. Right-click > **Blueprint Class** > search **SaveGame**. Name it `BP_RoomSave`. Add a Name array `SolvedRooms`.
+2. In `BP_LeverPuzzle`, on solving, load or create the save, add this room's `RoomId`, and save it.
+3. At BeginPlay, load the save; if `SolvedRooms` contains this room, open the exit at once (skip the Timeline to its end with **Set New Time**).
+
+</Steps>
+
+<BP name="BP_LeverPuzzle" graph="Function: MarkSolved" rows={[
+  ['fn:MarkSolved (entry)', 'flow:Branch|Does Save Game Exist (Slot "Rooms", User 0)'],
+  ['#true', 'fn:Load Game from Slot|"Rooms"', 'fn:Cast To BP_RoomSave'],
+  ['#false', 'fn:Create Save Game Object|BP_RoomSave'],
+  ['#then', 'var:Add Unique|SolvedRooms ← RoomId', 'fn:Save Game to Slot|Slot: "Rooms"|User Index: 0'],
+]} note="Save files land in <code>Saved/SaveGames/Rooms.sav</code> in the project (and in the user's app-data folder in a packaged game). Lesson 4-8 builds a full save system with slots." />
+
+## <span class="sec-tag">Step 7</span>Polish
+
+Small touches make a puzzle feel finished:
+
+- **Sound** on every state change: plate click, cage grind, key chime, wrong-lever buzz, exit rumble. **Play Sound at Location** makes it come from the right place.
+- **Light** as a hint: the mural lit by a spotlight; each correct lever lights a lamp; the exit glows when solved.
+- **Camera**: when the cage lifts, briefly show it with **Set View Target with Blend** to a camera actor, then back to the player.
+- **Text**: one hint after a minute of no progress, using a timer that resets on each step.
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does the pressure plate only call its dispatcher when bPressed changes?', o:['Dispatchers can only be called once','To avoid flooding listeners with repeated identical events','It saves memory on disk','Unreal requires it'], a:1, w:'Listeners care about changes; calling on every overlap would repeat the same news.'},
+  {q:'How does the locked door check for the key without casting to the character?', o:['It reads a global variable','It sends the HasItem interface message to the Instigator','It searches the level','It uses a timer'], a:1, w:'Interfaces let the door ask anything that implements BPI_Inventory.'},
+  {q:'Why is the lever rule in a separate puzzle controller?', o:['Levers can\'t have variables','So levers stay simple and reusable, and the rule lives in one place','For networking','Because of the save system'], a:1, w:'The same lever Blueprint can serve many puzzles with different solutions.'},
+  {q:'An interface function has a return value. How is it implemented in the Blueprint?', o:['As an event','As a function','As a macro','It cannot be'], a:1, w:'Interface functions with outputs appear as functions; without outputs they can be events.'},
+  {q:'Where does Save Game to Slot write in the editor?', o:['Into the .uproject','Saved/SaveGames in the project folder','Content/','Config/'], a:1, w:'In a packaged game it goes to the player\'s save folder instead.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A hint system
+
+Show a hint if the player makes no progress for 60 seconds, and a stronger hint after 120.
+
+<details>
+<summary>Show a solution</summary>
+
+A `BP_HintManager` binds to each puzzle piece's dispatchers (plates, cage, door, levers). Every event resets one timer:
+
+<BP name="BP_HintManager" graph="Event Graph" rows={[
+  ['ev:Custom Event: ProgressMade', 'var:Set HintLevel|0', 'fn:Set Timer by Event|Event: GiveHint|Time: 60|Looping: ☐'],
+  ['ev:Custom Event: GiveHint', 'var:Set HintLevel|HintLevel + 1', 'fn:Print String|Select (HintLevel): "Look at the plates..." / "Three things are heavy enough..."', 'fn:Set Timer by Event|GiveHint|60'],
+]} />
+
+Setting a timer with the same event replaces the previous one, so each bit of progress restarts the 60 seconds. Hints that escalate are kinder than one big spoiler.
+</details>
+
+### 2. Two keys, one door
+
+Make a door that needs both a red and a blue key.
+
+<details>
+<summary>Show a solution</summary>
+
+Change `RequiredKey` to an array `RequiredKeys` and check them all:
+
+<BP name="BP_LockedDoor" graph="Function: HasAllKeys" rows={[
+  ['fn:HasAllKeys (entry)|Who', 'ma:For Each Loop with Break|RequiredKeys', 'fn:HasItem (Message)|Target: Who|ItemId: Array Element', 'flow:Branch|NOT has → Return false (Break)'],
+  ['#Completed', 'fn:Return Node|true'],
+]} />
+
+Tell the player which key is missing by printing the first one they don't have. The old one-key doors still work: give them a one-item array.
+</details>
+
+### 3. Reset the room
+
+Add a "reset room" button for testing that clears the save and puts every piece back.
+
+<details>
+<summary>Show a solution</summary>
+
+**Delete Game in Slot** ("Rooms", 0) removes the save. Then **Open Level** with the current level's name (Get Current Level Name) reloads everything in its starting state.
+
+Reloading is the simplest, most reliable reset: no piece needs its own reset code. Hide the button behind a debug key so players never see it, or only include it in development builds (lesson 10-3).
+</details>

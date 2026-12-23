@@ -1,0 +1,192 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Blueprint communication"
+sheet: b
+module: b3
+meta: about 2 hours · after lesson 2-2 · 5-question quiz · 3 exercises
+lede: "Sooner or later one Blueprint needs another to do something. You'll learn the four ways they talk: direct references set in the level, casting, Blueprint Interfaces and Event Dispatchers, plus why Get All Actors Of Class is a trap. Then you'll build a wall switch that opens doors, lights lamps and updates a scoreboard without a single cast, so any new thing you make can be switched too."
+video: EQfml2D9hwE
+videoNote: "Ali Elzoheiry explains why interfaces and event dispatchers exist and when each beats casting. This lesson builds a real example with both."
+more:
+  - 3mRZ6pSCjro
+next:
+  href: lessons/timelines-timers/
+  label: "Next: timelines and timers"
+---
+import Fig from '../../components/Fig.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Who has to know about whom
+
+<Fig name="b3-talking" wide caption="Four ways to communicate. Each arrow is something the caller must know about. The fewer specific classes a Blueprint depends on, the more places you can reuse it." />
+
+Every way of talking needs one thing first: a **reference** to the other object. Most communication bugs are really "how do I get a reference?" questions. The answers, in rough order of preference:
+
+1. **It was handed to you** by an event: Other Actor in an overlap, the Hit Actor of a trace, the Damage Causer of damage.
+2. **You set it in the level**: an Instance Editable variable of type *Actor reference*, filled by picking an actor in the Details panel.
+3. **You own it**: you spawned it and kept the return value, or it's one of your own components.
+4. **Engine shortcuts** for things there's only one of: Get Player Pawn, Get Player Controller, Get Game Mode, Get Game Instance.
+5. **Searching**: Get All Actors Of Class, Get Actor of Class. Slow, and fragile when there's more than one. Fine once at start-up; never on Tick.
+
+## <span class="sec-tag">Step 1</span>Direct references set in the level
+
+The simplest and often best: the switch has a variable pointing at the door.
+
+<Steps title="Wire a switch to a door">
+
+1. Make `BP_Door`: a frame and a `DoorMesh` (static mesh) whose pivot is at the hinge. Add a custom event `Open` that rotates `DoorMesh` to yaw 90 (lesson 2-4 animates it smoothly).
+2. Make `BP_Switch`: a small panel with a `Trigger` box. Add a variable `TargetDoor`, type **BP_Door** → **Object Reference**, Instance Editable.
+3. In `BP_Switch`, when the player overlaps the trigger, call **Open** on `TargetDoor`, guarded by **Is Valid**.
+4. Place a switch and a door. Select the switch, and in its Details pick the door for **Target Door** with the eyedropper (or the dropdown).
+
+</Steps>
+
+<BP name="BP_Switch" graph="Event Graph (version 1)" rows={[
+  ['ev:On Component Begin Overlap (Trigger)', 'flow:Is Valid|Input Object: TargetDoor', 'fn:Open|Target: TargetDoor'],
+]} note="Always check a level-set reference with <b>Is Valid</b>: a designer might forget to fill it in, and calling a function on None gives an 'Accessed None' error." />
+
+This is clear and fast. Its limit: `TargetDoor` can only ever be a `BP_Door`.
+
+## <span class="sec-tag">Step 2</span>Casting
+
+When you get a general reference (an Actor) and need a specific class's variables or functions, **cast**: "if this is a BP_Door, give it to me as one".
+
+<BP name="BP_Switch" graph="Event Graph (casting)" rows={[
+  ['ev:On Component Begin Overlap (Trigger)|Other Actor', 'fn:Cast To BP_ThirdPersonCharacter|Object: Other Actor', 'fn:Open|Target: TargetDoor'],
+  ['#Cast Failed', 'fn:(nothing: it was not the player)'],
+]} note="Here the cast checks that the overlapping actor is the player, which is a fine use: you genuinely need that class." />
+
+Casting is not evil; it's often the right tool. But a cast makes your Blueprint **depend on** the class it casts to. Unreal loads that class (and everything *it* references) whenever yours loads. A switch that casts to the door, the lamp, the fan and the gate is tied to all four, and can't switch a fifth thing without editing it.
+
+<Callout kind="core" title="Hard references and memory">
+Right-click a Blueprint in the Content Browser and choose **Size Map**: it shows how much memory loading it drags in. A small UI widget that casts to the player character can pull in the character's meshes, animations and sounds. Interfaces and dispatchers avoid that.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>A Blueprint Interface
+
+An **interface** is a list of function names with no bodies. Any Blueprint can say "I implement this" and give each function its own body. Callers call the function without knowing or caring what class answers.
+
+<Steps title="Make BPI_Activatable">
+
+1. Right-click > **Blueprint > Blueprint Interface**. Name it `BPI_Activatable`.
+2. It opens with one function. Rename it `Activate` and give it an input `Instigator` (Actor reference). Add a second function `Deactivate`, same input. (No bodies: there's nothing to write here.)
+3. Compile and save.
+4. Open `BP_Door`. **Class Settings** > **Implemented Interfaces** > **Add** > `BPI_Activatable`. Compile.
+5. In **My Blueprint**, under **Interfaces**, double-click `Activate`: an event appears. Wire it to your `Open` logic, and `Deactivate` to closing.
+6. Do the same for `BP_StreetLamp` from lesson 1-3: Activate turns `Bulb` on, Deactivate turns it off.
+
+</Steps>
+
+Now the switch holds an array of plain Actor references and calls the interface on each:
+
+<BP name="BP_Switch" graph="Event Graph (interface)" rows={[
+  ['ev:On Component Begin Overlap (Trigger)|Other Actor', 'flow:Branch|Other Actor == Get Player Pawn', 'flow:Flip Flop'],
+  ['#A', 'ma:For Each Loop|Targets', 'fn:Activate (Message)|Target: Array Element|Instigator: Other Actor'],
+  ['#B', 'ma:For Each Loop|Targets', 'fn:Deactivate (Message)|Target: Array Element|Instigator: Other Actor'],
+]} note="<code>Targets</code> is an Instance Editable <b>array of Actor references</b>. The interface call is a <b>message</b> (its node shows an envelope icon): if the target doesn't implement the interface, nothing happens and nothing breaks." />
+
+Pick a door, two lamps and anything else in the switch's **Targets** array in the level. Step on the switch: the door opens and the lamps come on. Step again: they reverse. Want the switch to start a fan, raise a bridge, or play music? Implement `BPI_Activatable` on those Blueprints. The switch never changes.
+
+## <span class="sec-tag">Step 4</span>An Event Dispatcher
+
+Interfaces are for "you, do this". **Event dispatchers** are for "anyone interested: this happened". The switch announces it was pressed; anything can **bind** to hear about it.
+
+<Steps title="Add OnSwitched">
+
+1. In `BP_Switch`, **My Blueprint > Event Dispatchers > +**. Name it `OnSwitched`. In its Details, add an input `bIsOn` (Boolean).
+2. In the Flip Flop's A branch, after the loop, drag `OnSwitched` into the graph and choose **Call**, with `bIsOn` true. In B, call it with false.
+3. Compile.
+
+</Steps>
+
+Now the scoreboard (from lesson 2-2) counts how many times switches are used. It binds to every switch once, at the start:
+
+<BP name="BP_Scoreboard" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Get All Actors Of Class|BP_Switch', 'ma:For Each Loop', 'fn:Bind Event to OnSwitched|Target: Array Element|Event: HandleSwitched'],
+  ['ev:Custom Event: HandleSwitched|bIsOn', 'var:Set SwitchUses|SwitchUses + 1', 'fn:Print String|Format Text "Switches used: {0}"'],
+]} note="Drag off <b>Bind Event to OnSwitched</b>'s red Event pin and choose <b>Add Custom Event</b>: Unreal creates one with the matching inputs. Get All Actors Of Class is acceptable here because it runs once at BeginPlay." />
+
+The switch has no idea the scoreboard exists. You could add a sound player, an achievement tracker or a tutorial hint that all listen to `OnSwitched`, without touching the switch.
+
+<Callout kind="warn" title="Unbind when you go away">
+If a listener is destroyed while still bound, Unreal quietly drops it, so nothing crashes. But if a listener should stop listening while still alive (a tutorial hint that's done), call **Unbind Event from OnSwitched** or **Unbind All Events**.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Choosing
+
+| You want to... | Use |
+|---|---|
+| Talk to one known thing placed in the level | A direct reference, Instance Editable |
+| Use a specific class's features on something you were handed | A cast (once, then keep the result) |
+| Ask *any* kind of thing to do something | An interface |
+| Tell *anyone interested* that something happened | An event dispatcher |
+| Reach the player, game mode or game instance | The engine's getters (Get Player Pawn and friends) |
+| Find something by searching the level | Only at start-up; then keep the reference |
+
+<Callout kind="unity" title="Coming from Unity?">
+Interfaces are like C# interfaces with `TryGetComponent<IActivatable>()`; event dispatchers are like C# events or UnityEvents; casting is `as` or `is`. Get All Actors Of Class is `FindObjectsByType`, with the same warning: don't call it every frame.
+</Callout>
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What is the main cost of casting to many classes?', o:['Casts are very slow at runtime','Your Blueprint depends on, and loads, every class it casts to','Casts cannot fail','Casts only work in C++'], a:1, w:'Hard references load the other class and its assets, and tie your Blueprint to it.'},
+  {q:'You call an interface message on an actor that doesn\'t implement the interface. What happens?', o:['A crash','An Accessed None error','Nothing','The editor adds the interface'], a:2, w:'Messages to non-implementing objects are silently ignored, which makes interfaces safe to call on anything.'},
+  {q:'A lamp should hear whenever any switch is used, without the switch knowing about lamps. Which tool?', o:['Cast','Event dispatcher','Get All Actors Of Class on Tick','Direct reference'], a:1, w:'Dispatchers let listeners subscribe; the announcer knows nobody.'},
+  {q:'Where is the best place to get a reference with Get All Actors Of Class?', o:['On Tick','Once at BeginPlay, keeping the result','In every overlap','Inside a loop'], a:1, w:'It searches the whole level, so do it rarely and store the result.'},
+  {q:'Why check Is Valid before using a level-set reference?', o:['It speeds things up','Designers might leave it empty, and using None gives an Accessed None error','It is required to compile','It loads the asset'], a:1, w:'Guard references that might not be filled in.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A door that needs two switches
+
+Make a vault door that opens only when two different switches are both on.
+
+<details>
+<summary>Show a solution</summary>
+
+The vault binds to both switches' `OnSwitched` and tracks which are on:
+
+<BP name="BP_VaultDoor" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'ma:For Each Loop|Switches (Instance Editable array of BP_Switch)', 'fn:Bind Event to OnSwitched|Event: SwitchChanged'],
+  ['ev:Custom Event: SwitchChanged|bIsOn', 'var:Set OnCount|OnCount + (bIsOn ? 1 : −1)', 'flow:Branch|OnCount == Length(Switches)', 'fn:Activate (Message)|Target: self'],
+]} />
+
+Here the vault holds references to `BP_Switch` (it needs the dispatcher), but the switches still know nothing about vaults. Use **Select Int** for `bIsOn ? 1 : −1`.
+</details>
+
+### 2. Interact with anything
+
+Make the player press <kbd>E</kbd> to activate whatever they're looking at, using `BPI_Activatable`.
+
+<details>
+<summary>Show a solution</summary>
+
+In the character, on an `IA_Interact` input action (lesson 1-6), trace a line from the camera and send the message to whatever it hits:
+
+<BP name="BP_ThirdPersonCharacter" graph="Event Graph" rows={[
+  ['ev:EnhancedInputAction IA_Interact|Started', 'fn:Line Trace By Channel|Start: Camera location|End: Start + Camera forward × 300|Channel: Visibility', 'flow:Branch|Return Value', 'fn:Activate (Message)|Target: Out Hit → Hit Actor|Instigator: self'],
+]} />
+
+The character doesn't care what it hit: a door, a lamp, a terminal. Lesson 4-7 builds a full interaction system in C++ on this idea.
+</details>
+
+### 3. Replace the cast in the coin
+
+In lesson 2-1 the coin cast to `BP_ThirdPersonCharacter` to call `AddScore`. Remove the cast with an interface.
+
+<details>
+<summary>Show a solution</summary>
+
+Make `BPI_ScoreReceiver` with one function `ReceivePoints(Amount: Integer)`. Implement it on the character, calling `AddScore`. In the coin:
+
+<BP name="BP_Coin" graph="Event Graph" rows={[
+  ['ev:On Component Begin Overlap (Mesh)|Other Actor', 'fn:Does Object Implement Interface|Other Actor|BPI_ScoreReceiver', 'flow:Branch', 'fn:ReceivePoints (Message)|Target: Other Actor|Amount: Points', 'fn:Destroy Actor'],
+]} />
+
+The **Does Object Implement Interface** check stops the coin vanishing when a ball rolls into it. Now coins work with any character class, and the coin Blueprint no longer loads the character's assets.
+</details>

@@ -1,0 +1,190 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Timelines, timers and moving things"
+sheet: b
+module: b4
+meta: about 90 minutes · after lesson 2-3 · 5-question quiz · 3 exercises
+lede: "Games are full of things that change over time: doors that slide, platforms that travel, countdowns that tick. You'll animate a door with a Timeline and a curve, playing it forwards and backwards, move a platform along a spline, run a countdown with a looping timer, and learn exactly why Delay surprises people and the Interp To nodes that smooth any value."
+video: BXYV2ZgSkmk
+videoNote: "Sets up a Timeline to open a door step by step: the track, the curve, Lerp and Set Relative Rotation. This lesson does the same, then adds platforms and timers."
+more:
+  - yadaxTMjxQg
+next:
+  href: lessons/debugging-blueprints/
+  label: "Next: debugging Blueprints"
+---
+import Fig from '../../components/Fig.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>A curve drives a position
+
+<Fig name="b4-timeline" wide caption="A <b>Timeline</b> plays a curve over time, firing <b>Update</b> every frame with the curve's current value. <b>Lerp</b> (linear interpolation) blends between a closed and an open position by that value. Play and Reverse run it either way from wherever it is." />
+
+Four tools for change over time, from most to least specific:
+
+| Tool | Use it for |
+|---|---|
+| **Timeline** | A fixed animation that plays forwards or backwards: doors, lifts, lights fading |
+| **Spline + Timeline** | Following a path you draw in the level |
+| **Timers** | Doing something after a time, or every N seconds: countdowns, spawning, cooldowns |
+| **Interp To** on Tick | Smoothly chasing a target that keeps changing: a camera following, a needle |
+
+## <span class="sec-tag">Step 1</span>A door with a Timeline
+
+Upgrade `BP_Door` from lesson 2-3. It already implements `BPI_Activatable`.
+
+<Steps title="Add the Timeline">
+
+1. In the Event Graph, right-click > **Add Timeline**. Name it `DoorTimeline` and double-click it.
+2. Press **+ Track** > **Add Float Track**. Name the track `Alpha`.
+3. Set **Length** to 1.2. Right-click on the curve > **Add key** twice: one at time 0, value 0, one at time 1.2, value 1.
+4. Select both keys, right-click > **Auto** to give an ease-in, ease-out curve.
+5. Back in the Event Graph, `DoorTimeline` now has an **Alpha** output.
+
+</Steps>
+
+<BP name="BP_Door" graph="Event Graph" rows={[
+  ['ev:Event Activate (BPI_Activatable)', 'fn:DoorTimeline: Play'],
+  ['ev:Event Deactivate (BPI_Activatable)', 'fn:DoorTimeline: Reverse'],
+  ['#Update', 'fn:Set Relative Location|Target: DoorMesh|New Location: Lerp (Vector)(A: ClosedOffset, B: OpenOffset, Alpha: Alpha)'],
+  ['#Finished', 'fn:Play Sound at Location|DoorThud'],
+]} note="Make <code>ClosedOffset</code> and <code>OpenOffset</code> Vector variables (for a sliding door, (0,0,0) and (0,170,0)). For a hinged door, use <b>Lerp (Rotator)</b> into <b>Set Relative Rotation</b>." />
+
+**Play** and **Reverse** continue from the current position. Close the door halfway through opening and it reverses smoothly from where it is, with no jump. **Play from Start** and **Reverse from End** jump first; you rarely want those for doors.
+
+<Callout kind="tip" title="Timeline settings worth knowing">
+In the Timeline editor: **Loop** repeats forever (glowing pickups, rotating fans); **Use Last Keyframe** makes the length match the last key; **Ignore Time Dilation** keeps UI animations running in slow motion. A timeline can hold several tracks at once: a float for position, a colour track for a light, an event track to play a sound at exactly 0.8 s.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>A platform on a spline
+
+<Steps title="Build BP_SplinePlatform">
+
+1. Make an Actor Blueprint with a **Spline** component (root) and a **Static Mesh** `Platform` (a 300 × 300 × 20 cube), not attached to the spline's points, just a child of the root.
+2. Place it in the level. Select the spline in the viewport: drag its points to draw a path. <kbd>Alt</kbd>-drag a point to add a new one.
+3. Add a Timeline `Travel` with a float track `Alpha` from 0 to 1 over 6 seconds. Leave **Loop** off: instead the platform will go there and back, pausing at each end.
+4. Build the graph below.
+
+</Steps>
+
+<BP name="BP_SplinePlatform" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Travel: Play'],
+  ['#Update', 'fn:Get Location at Distance Along Spline|Distance: Alpha × Get Spline Length|Coordinate Space: World', 'fn:Set World Location|Target: Platform'],
+  ['#Finished', 'fn:Delay|Duration: 1.5', 'flow:Branch|Condition: Direction == Forward', 'fn:Travel: Reverse'],
+  ['#False', 'fn:Travel: Play'],
+]} note="The Timeline's <b>Direction</b> output says which way it was playing when it finished: after a forward run it reverses, after a reverse run it plays forward. The Delay is the pause at each end." />
+
+Set the platform's **Mobility** to Movable. Characters standing on a moving platform ride along automatically: the Character Movement Component bases them on what they stand on.
+
+## <span class="sec-tag">Step 3</span>Timers and a countdown
+
+**Set Timer by Event** calls an event after a time, once or looping, and returns a **Timer Handle** you can use to pause, clear or query it.
+
+<BP name="BP_Countdown" graph="Event Graph" rows={[
+  ['ev:Custom Event: StartCountdown', 'var:Set SecondsLeft|60', 'fn:Set Timer by Event|Event: TickDown|Time: 1.0|Looping: ✓', 'var:Set CountdownTimer|(Return Value)'],
+  ['ev:Custom Event: TickDown', 'var:Set SecondsLeft|SecondsLeft − 1', 'fn:Print String|Format Text "{0}" SecondsLeft|Key: Countdown', 'flow:Branch|SecondsLeft ≤ 0', 'fn:Clear and Invalidate Timer by Handle|CountdownTimer'],
+]} note="Giving Print String a <b>Key</b> makes each new message replace the old one on screen instead of stacking up." />
+
+Timers are cheap, run on game time (they pause when the game pauses, and slow down with slow motion), and don't need Tick. Use them for anything periodic: spawning enemies every 10 seconds, regenerating health, auto-saving.
+
+## <span class="sec-tag">Step 4</span>Why Delay surprises people
+
+**Delay** waits, then continues. Two things catch everyone:
+
+1. **A Delay that's already waiting ignores new calls.** Put Delay 2.0 on an overlap and step on the trigger three times in a second: the code after it runs *once*, two seconds after the first step. **Retriggerable Delay** restarts the countdown on each call instead.
+2. **Delay can't be used inside functions**, only in event graphs and macros. It's a *latent* node: Unreal remembers where to come back to, which functions can't do.
+
+Delay is fine for one-off waits in a sequence ("show message, wait 2 seconds, open door"). For anything repeating, cancellable or that you need to query, use a timer.
+
+## <span class="sec-tag">Step 5</span>Interp To: chasing a moving target
+
+Timelines animate between two fixed values. When the target keeps changing, use **FInterp To**, **VInterp To** or **RInterp To** on Tick: each frame they move a fraction of the way towards the target.
+
+<BP name="BP_SpeedNeedle" graph="Event Graph" rows={[
+  ['ev:Event Tick|Delta Seconds', 'pure:FInterp To|Current: ShownSpeed|Target: Get Player Pawn → Get Velocity → Vector Length|Delta Time: Delta Seconds|Interp Speed: 4', 'var:Set ShownSpeed', 'fn:Set Relative Rotation|Needle|Roll: ShownSpeed × 0.3'],
+]} note="Interp Speed 4 means it covers most of the gap in about a quarter of a second. <b>FInterp To Constant</b> moves at a steady rate instead, like a lift." />
+
+## <span class="sec-tag">Build it</span>A timed escape
+
+<Steps title="Put it together">
+
+1. A switch (lesson 2-3) starts a 30-second countdown and opens a door.
+2. When the countdown reaches zero, the door closes again.
+3. A platform on a spline carries the player across a gap to reach the door in time.
+4. Play: can you make it?
+
+</Steps>
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Door jumps to open instead of animating | Used Play from Start, or Set Location not on Update | Use **Play**; wire **Update**, not Finished |
+| Door slides the wrong way or flies off | Offsets in world space, or Set World Location used | Use **Set Relative Location** with relative offsets |
+| Platform doesn't move | Mesh mobility Static | Set to Movable |
+| Code after Delay runs once instead of each time | Delay ignores calls while waiting | Use Retriggerable Delay or a timer |
+| Countdown keeps going after zero | Timer not cleared | **Clear and Invalidate Timer by Handle** |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'You stop a door halfway open and call Reverse. What happens?', o:['It jumps closed','It reverses smoothly from where it is','It finishes opening first','Nothing'], a:1, w:'Play and Reverse continue from the current playback position.'},
+  {q:'Which pin of a Timeline fires every frame while it plays?', o:['Finished','Direction','Update','Play'], a:2, w:'Update fires each frame with the current track values; Finished fires once at the end.'},
+  {q:'A Delay of 2 s is triggered three times within one second. How often does the code after it run?', o:['Three times','Once','Never','Twice'], a:1, w:'A waiting Delay ignores further calls. Retriggerable Delay restarts the wait instead.'},
+  {q:'Which is best for spawning an enemy every 10 seconds?', o:['Tick with a counter','A looping timer','A Timeline','Delay in a loop'], a:1, w:'Timers are cheap, pause with the game, and can be cleared.'},
+  {q:'A camera should smoothly follow a moving player. Which tool?', o:['Timeline','VInterp To on Tick','Delay','Set Timer'], a:1, w:'Interp To chases a target that keeps changing; a timeline animates between fixed values.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A blinking warning light
+
+Make a light that blinks faster as the countdown runs out.
+
+<details>
+<summary>Show a solution</summary>
+
+Use a timer whose interval depends on time left, set again after each blink:
+
+<BP name="BP_WarningLight" graph="Event Graph" rows={[
+  ['ev:Custom Event: Blink', 'fn:Toggle Visibility|Target: Light', 'fn:Set Timer by Event|Event: Blink|Time: Map Range Clamped(SecondsLeft, 30, 0, 0.6, 0.08)|Looping: ☐'],
+]} />
+
+**Map Range Clamped** turns 30 seconds left into 0.6 s between blinks and 0 left into 0.08 s. Because each blink sets the next timer itself, the interval updates every time, unlike a looping timer that keeps its first interval.
+</details>
+
+### 2. A door that closes by itself
+
+Make the door close five seconds after opening, unless the player is still in the doorway.
+
+<details>
+<summary>Show a solution</summary>
+
+On the Timeline's **Finished**, if it finished *opening*, start a 5-second timer. When it fires, check the doorway trigger:
+
+<BP name="BP_Door" graph="Event Graph" rows={[
+  ['#Finished', 'flow:Branch|DoorTimeline Direction == Forward', 'fn:Set Timer by Event|Event: TryClose|Time: 5.0'],
+  ['ev:Custom Event: TryClose', 'flow:Branch|Doorway → Is Overlapping Actor (Get Player Pawn)', 'fn:Set Timer by Event|TryClose|5.0'],
+  ['#False', 'fn:DoorTimeline: Reverse'],
+]} />
+
+The Timeline's **Direction** output tells you which way it was playing. Retrying TryClose while the player stands in the doorway stops the door shutting on them.
+</details>
+
+### 3. An elevator with floors
+
+Make a lift that moves between three floors, called by three buttons.
+
+<details>
+<summary>Show a solution</summary>
+
+Store the floor heights in an array `FloorZ` (0, 400, 800). Each button tells the lift which floor index. The lift moves with **FInterp To Constant** on Tick towards the target height:
+
+<BP name="BP_Lift" graph="Event Graph" rows={[
+  ['ev:Custom Event: GoToFloor|Index', 'var:Set TargetZ|FloorZ[Index]'],
+  ['ev:Event Tick|Delta Seconds', 'pure:FInterp To Constant|Current: Car Z|Target: TargetZ|Speed: 200', 'fn:Set Relative Location|Car|(0, 0, result)'],
+]} />
+
+A constant speed (200 cm/s) suits lifts better than easing, and the target can change mid-journey. Turn Tick off when `Car Z == TargetZ` and back on in `GoToFloor` to save cost, using **Set Actor Tick Enabled**.
+</details>
