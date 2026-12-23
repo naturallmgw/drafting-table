@@ -90,4 +90,11 @@ export const VIDEOS = {
   "FR81TqmZd-4": { title: "How To Make A Multiplayer Third Person Shooter Game - Unreal Engine 5 Tutorial", channel: "Pitchfork Academy", handle: '@PitchforkAcademy', length: '', checked: '2026-12-23' },
   TsLvrziwo1U: { title: "Creating and Joining Steam Multiplayer Sessions | Unreal Engine 5 Tutorial", channel: "eelDev", handle: '@eeldev', length: '', checked: '2026-12-23' },
   "18p5SudrFGU": { title: "Creating and Joining Multiplayer Sessions (Epic Online Services)", channel: "eelDev", handle: '@eeldev', length: '', checked: '2026-12-23' },
+  "nQdsY2a-Fn8": { title: "What's Causing my Frame Rate to Drop? - Unreal Engine 5 Stat Profiling Tutorial", channel: "NumenBrothers", handle: '@NumenBrothers', length: '', checked: '2026-12-23' },
+  etkLE6BEKoM: { title: "Performance Profiling with Unreal Insights (Basics) | Unreal Engine 4 & Unreal Engine 5 Tutorial", channel: "Shawnthebro", handle: '@Shawnthebro', length: '', checked: '2026-12-23' },
+  "-vFp-I4m5zM": { title: "UE5 Perfomance Optimization Guide for Textures, Shadows, Culling, Nanite, & Lumen.", channel: "OG RITO", handle: '@OG_RITO', length: '', checked: '2026-12-23' },
+  s2li8aSZL1w: { title: "Unreal Engine 5: How to Package and Ship Game in 10 Minutes (Install, Create, Compile, and Cooking)", channel: "edepot", handle: '@edepot', length: '', checked: '2026-12-23' },
+  "8RNSkWLGROs": { title: "Unreal Engine 5: Mastering Automated Testing Tools for Games | QA and Gameplay Testing Guide", channel: "D3kryption", handle: '@D3kryption', length: '', checked: '2026-12-23' },
+  z96BRmR7zXQ: { title: "How to Create a Boss Fight in Unreal Engine 5 - Behavior Trees AI Beginner Tutorial", channel: "Gorka Games", handle: '@GorkaGames', length: '', checked: '2026-12-23' },
+  "bBK8A-mFH-s": { title: "Intro To The Basics Of Replication And How To Make A Multiplayer Game - Unreal Engine 5 Tutorial", channel: "Pitchfork Academy", handle: '@PitchforkAcademy', length: '', checked: '2026-12-23' },
 };

@@ -32,6 +32,7 @@ class UAnimNotifyState : public UObject { public: virtual void NotifyBegin(USkel
 struct FAnimNotifyEventReference {};
 class UKismetAnimationLibrary : public UObject { public: static float CalculateDirection(const FVector& V, const FRotator& R); };
 class USkinnedMeshComponent : public UMeshComponent { public: FName GetBoneName(int32 I) const; int32 GetBoneIndex(FName B) const; FVector GetBoneLocation(FName B, int Space = 0) const; FQuat GetBoneQuaternion(FName B, int Space = 0) const; void HideBoneByName(FName B, int Phys); void UnHideBoneByName(FName B); void SetLeaderPoseComponent(USkinnedMeshComponent* C, bool bForce = false); void SetSkinnedAssetAndUpdate(USkeletalMesh* M, bool bReinit = true); };
+enum class EVisibilityBasedAnimTickOption : uint8 { AlwaysTickPoseAndRefreshBones, AlwaysTickPose, OnlyTickMontagesWhenNotRendered, OnlyTickPoseWhenRendered };
 class USkeletalMeshComponent : public USkinnedMeshComponent {
 public:
     UAnimInstance* GetAnimInstance() const; template <typename T> T* GetAnimInstance_T() const; void SetAnimInstanceClass(UClass* C); void SetSkeletalMesh(USkeletalMesh* M, bool bReinit = true); USkeletalMesh* GetSkeletalMeshAsset() const;
@@ -39,10 +40,9 @@ public:
     void SetAllBodiesSimulatePhysics(bool b); void SetAllPhysicsLinearVelocity(FVector V, bool bAdd = false); void SetAllBodiesBelowSimulatePhysics(FName Bone, bool b, bool bInclude = true); void SetAllBodiesBelowPhysicsBlendWeight(FName Bone, float W, bool bSkipCustom = false, bool bInclude = true); void SetAllBodiesPhysicsBlendWeight(float W, bool bSkipCustom = false);
     void SetPhysicsBlendWeight(float W); void ResetAllBodiesSimulatePhysics(); void SetSimulatePhysics(bool b); void WakeAllRigidBodies(); void SetAllMotorsAngularDriveParams(float Spring, float Damping, float Force, bool bSkipCustom = false);
     void AddImpulseToAllBodiesBelow(const FVector& I, FName Bone = NAME_None, bool bVelChange = false, bool bInclude = true); void SetConstraintMode_Dummy();
-    TSubclassOf<UAnimInstance> AnimClass; bool bPauseAnims = false; void SetUpdateAnimationInEditor(bool b); void bEnableUpdateRateOptimizations_Dummy(); bool bEnableUpdateRateOptimizations = false; int VisibilityBasedAnimTickOption = 0;
+    TSubclassOf<UAnimInstance> AnimClass; bool bPauseAnims = false; void SetUpdateAnimationInEditor(bool b); void bEnableUpdateRateOptimizations_Dummy(); bool bEnableUpdateRateOptimizations = false; EVisibilityBasedAnimTickOption VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPose;
     void SetPlayRate(float R); FTransform GetBoneTransform(FName B, int Space = 0) const; FVector GetPhysicsLinearVelocity_Dummy() const; class UPhysicalAnimationComponent* Dummy2 = nullptr; FName FindClosestBone(FVector L, FVector* BoneLoc = nullptr, float Thresh = 0, bool bReq = false) const;
 };
-enum class EVisibilityBasedAnimTickOption : uint8 { AlwaysTickPoseAndRefreshBones, AlwaysTickPose, OnlyTickMontagesWhenNotRendered, OnlyTickPoseWhenRendered };
 enum class EAnimationMode_ { };
 namespace EAnimationMode { enum Type { AnimationBlueprint, AnimationSingleNode, AnimationCustomMode }; }
 struct FPhysicalAnimationData { FName BodyName; bool bIsLocalSimulation = true; float OrientationStrength = 0, AngularVelocityStrength = 0, PositionStrength = 0, VelocityStrength = 0, MaxLinearForce = 0, MaxAngularForce = 0; };
@@ -429,3 +429,9 @@ struct FMovieSceneSequencePlaybackSettings { bool bAutoPlay = false; bool bDisab
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnMovieSceneSequencePlayerEvent);
 class ULevelSequencePlayer : public UObject { public: static ULevelSequencePlayer* CreateLevelSequencePlayer(UObject* W, ULevelSequence* S, FMovieSceneSequencePlaybackSettings P, class ALevelSequenceActor*& Out); void Play(); void Stop(); void Pause(); void GoToEndAndStop(); bool IsPlaying() const; FOnMovieSceneSequencePlayerEvent OnFinished; void SetPlayRate(float R); };
 class ALevelSequenceActor : public AActor { public: ULevelSequencePlayer* GetSequencePlayer() const; };
+
+// ---------- profiling helpers (Sheet 10) ----------
+using FConsoleCommandWithWorldAndArgsDelegate = TDelegate<void(const TArray<FString>&, UWorld*)>;
+struct FAutoConsoleCommandWithWorldAndArgs { FAutoConsoleCommandWithWorldAndArgs(const TCHAR* N, const TCHAR* Help, const FConsoleCommandWithWorldAndArgsDelegate& D, int Flags = 0); };
+#define TRACE_BOOKMARK(Fmt, ...) ((void)0)
+class UGeneralProjectSettings : public UObject { public: FString CompanyName; FString ProjectName; FString ProjectVersion; FString Homepage; FString Description; };

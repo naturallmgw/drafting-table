@@ -1,0 +1,421 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Plugins, editor tools and automated tests"
+sheet: s
+module: s4
+meta: about 4 hours · after 10-3 · 4 C++ files and 4 other files · 5-question quiz · 3 exercises
+lede: "As a project grows, the work that pays back most is the work that checks the rest for you. You'll package code as a plugin you can reuse in other projects, write a level checker and drive it from an Editor Utility Widget, automate editor chores with Python, and write automated tests for the inventory from Sheet 4 that run in the editor and from the command line, so a build machine can run them on every change."
+video: 8RNSkWLGROs
+videoNote: "D3kryption tours Unreal's automated testing tools: the Test Automation window, kinds of tests and how they fit into making a game."
+buildsOn:
+  - interaction-inventory
+next:
+  href: lessons/capstone-action/
+  label: "Next: capstone 1, a third-person action game"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Code that checks your game
+
+<Fig name="s4-tools" wide caption="A <b>plugin</b> is a folder with a <b>.uplugin</b> file and one or more <b>modules</b>. Runtime modules ship in the game; Editor modules exist only in the editor. <b>Automation tests</b> are C++ functions with a name; the Test Automation window runs them, and so can a command line on a build machine." />
+
+| Tool | Best for |
+|---|---|
+| **Plugin** | Code and content you'll reuse in other projects, or keep separate from the game |
+| **Editor Utility Widget** | A small window of buttons in the editor, made in UMG, calling Blueprint or C++ |
+| **Editor Utility Blueprint** (Asset Action) | Right-click actions on assets: rename, fix settings in bulk |
+| **Python in the editor** | Batch jobs: import 200 files, check naming, set properties on every mesh |
+| **Automation tests** | Proving code still works after changes, on every build |
+| **Functional tests** | A test that plays a level: an actor in a test map that passes or fails |
+
+## <span class="sec-tag">Step 1</span>Make a plugin
+
+<Steps title="New plugin">
+
+1. **Edit > Plugins > + Add**, choose **Blank**, name it `LevelChecks`, **Create Plugin**. The editor writes `Plugins/LevelChecks/` with a `.uplugin`, a `Source/LevelChecks` module and a Build.cs, and adds it to your project.
+2. Close the editor and build from your IDE (the new module needs compiling).
+3. To use it from game code, add `"LevelChecks"` to your game's Build.cs `PublicDependencyModuleNames`.
+
+</Steps>
+
+<Code file="LevelChecks.uplugin" on="Plugins/LevelChecks" check="skip">
+```json
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "1.0",
+  "FriendlyName": "Level Checks",
+  "Description": "Finds common problems in a level.",
+  "Category": "MyGame",
+  "CanContainContent": true,
+  "Modules": [
+    { "Name": "LevelChecks", "Type": "Runtime", "LoadingPhase": "Default" }
+  ]
+}
+```
+</Code>
+
+<Code file="LevelChecksModule.cpp" on="Plugins/LevelChecks/Source/LevelChecks/Private">
+```cpp
+#include "Modules/ModuleManager.h"
+
+// A module with no start-up work can use the default implementation.
+IMPLEMENT_MODULE(FDefaultModuleImpl, LevelChecks)
+```
+</Code>
+
+## <span class="sec-tag">Step 2</span>A level checker
+
+<Code file="LevelCheckLibrary.h" on="Plugins/LevelChecks/Source/LevelChecks/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+#include "LevelCheckLibrary.generated.h"
+
+USTRUCT(BlueprintType)
+struct FLevelProblem
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly, Category = "Level Checks") FString Message;
+    UPROPERTY(BlueprintReadOnly, Category = "Level Checks") TObjectPtr<AActor> Actor;   // may be null
+    UPROPERTY(BlueprintReadOnly, Category = "Level Checks") bool bError = false;       // false = warning
+};
+
+UCLASS()
+class LEVELCHECKS_API ULevelCheckLibrary : public UBlueprintFunctionLibrary
+{
+    GENERATED_BODY()
+
+public:
+    // Looks through every actor in the world. Works in the editor and in game.
+    UFUNCTION(BlueprintCallable, Category = "Level Checks", meta = (WorldContext = "WorldContextObject"))
+    static TArray<FLevelProblem> FindProblems(const UObject* WorldContextObject, int32 MaxShadowLights = 8);
+};
+```
+</Code>
+
+<Code file="LevelCheckLibrary.cpp" on="Plugins/LevelChecks/Source/LevelChecks/Private">
+```cpp
+#include "LevelCheckLibrary.h"
+#include "EngineUtils.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/WorldSettings.h"
+#include "GameFramework/PlayerStart.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/LightComponent.h"
+#include "Components/DirectionalLightComponent.h"
+
+TArray<FLevelProblem> ULevelCheckLibrary::FindProblems(const UObject* WorldContextObject, int32 MaxShadowLights)
+{
+    TArray<FLevelProblem> Problems;
+    UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::ReturnNull);
+    if (!World)
+    {
+        return Problems;
+    }
+    auto Add = [&Problems](bool bError, const FString& Message, AActor* Actor)
+    {
+        FLevelProblem P;
+        P.bError = bError;
+        P.Message = Actor ? FString::Printf(TEXT("%s: %s"), *Actor->GetActorLabel(), *Message) : Message;
+        P.Actor = Actor;
+        Problems.Add(P);
+    };
+
+    const AWorldSettings* Settings = World->GetWorldSettings();
+    const double KillZ = Settings ? Settings->KillZ : -1.0e6;
+    int32 PlayerStarts = 0;
+    int32 ShadowLights = 0;
+
+    for (TActorIterator<AActor> It(World); It; ++It)
+    {
+        AActor* Actor = *It;
+        if (Actor->IsA<APlayerStart>())
+        {
+            ++PlayerStarts;
+        }
+        if (Actor->GetActorLocation().Z < KillZ)
+        {
+            Add(true, TEXT("below Kill Z, so it is destroyed as soon as play starts"), Actor);
+        }
+
+        TArray<UStaticMeshComponent*> Meshes;
+        Actor->GetComponents(Meshes);
+        for (const UStaticMeshComponent* Mesh : Meshes)
+        {
+            if (!Mesh->GetStaticMesh())
+            {
+                Add(false, TEXT("has a Static Mesh component with no mesh"), Actor);
+                break;
+            }
+        }
+
+        TArray<ULightComponent*> Lights;
+        Actor->GetComponents(Lights);
+        for (const ULightComponent* Light : Lights)
+        {
+            if (Light->CastShadows && Light->IsVisible() && !Light->IsA<UDirectionalLightComponent>())
+            {
+                ++ShadowLights;
+            }
+        }
+    }
+
+    if (PlayerStarts == 0)
+    {
+        Add(true, TEXT("No Player Start: players will spawn at the world origin"), nullptr);
+    }
+    if (ShadowLights > MaxShadowLights)
+    {
+        Add(false, FString::Printf(TEXT("%d point and spot lights cast shadows (budget %d): costly on the GPU"),
+                                   ShadowLights, MaxShadowLights), nullptr);
+    }
+    return Problems;
+}
+```
+</Code>
+
+`GetActorLabel` is the name shown in the Outliner. (It's editor data: in a packaged game it returns the object name instead, which is fine for logs.)
+
+<Steps title="An editor window for it">
+
+1. In the plugin's Content folder: right-click > **Editor Utilities > Editor Utility Widget**, parent **EditorUtilityWidget**, name `EUW_LevelChecker`.
+2. Design: a **Check level** button and a **Scroll Box** for results.
+3. Graph below. Then right-click the asset > **Run Editor Utility Widget**: it opens as a dockable tab.
+
+</Steps>
+
+<BP name="EUW_LevelChecker" graph="Event Graph" rows={[
+  ['ev:On Clicked (Check level)', 'fn:Get Editor World', 'fn:Find Problems|Max Shadow Lights 8', 'fn:For Each → add a row (red if Error)'],
+  ['ev:On Clicked (a row)', 'fn:Editor Actor Subsystem → Set Selected Level Actors|[row Actor]', 'fn:Pilot or focus the viewport on it'],
+]} note="Clicking a result selects the actor in the level so you can fix it straight away. <b>Get Editor World</b> and the <b>Editor Actor Subsystem</b> only exist in editor utilities, which is exactly where this runs." />
+
+## <span class="sec-tag">Step 3</span>Python for batch chores
+
+Enable the **Python Editor Script Plugin**. Then **Tools > Execute Python Script**, or type in the Output Log with the command box switched to **Python**:
+
+<Code file="fix_mesh_names.py" on="Content/Python (or anywhere)" check="skip">
+```python
+import unreal
+
+# Every static mesh asset under /Game/Props should start with SM_. Rename those that don't.
+assets = unreal.EditorAssetLibrary.list_assets("/Game/Props", recursive=True)
+for path in assets:
+    data = unreal.EditorAssetLibrary.find_asset_data(path)
+    if data.asset_class_path.asset_name != "StaticMesh":
+        continue
+    name = str(data.asset_name)
+    if not name.startswith("SM_"):
+        new_path = path.rsplit("/", 1)[0] + "/SM_" + name
+        unreal.EditorAssetLibrary.rename_asset(path, new_path)
+        unreal.log(f"Renamed {name} -> SM_{name}")
+```
+</Code>
+
+Renaming updates references, but always try a batch script on a copy of the project, or with source control so you can undo.
+
+## <span class="sec-tag">Step 4</span>Automated tests
+
+Tests are ordinary C++ in your game module (a `Private/Tests` folder is the custom). Each has a dotted name that groups it in the Test Automation window. These test the inventory from 4-7 in a small throwaway world.
+
+<Code file="InventoryTests.cpp" on="Source/MyGame/Private/Tests">
+```cpp
+#include "Misc/AutomationTest.h"
+#include "InventoryComponent.h"
+#include "ItemData.h"
+#include "LevelCheckLibrary.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+
+#if WITH_DEV_AUTOMATION_TESTS     // tests are compiled out of Shipping builds
+
+namespace
+{
+    // A temporary game world for one test, destroyed when the test ends.
+    struct FTestWorld
+    {
+        UWorld* World = nullptr;
+
+        FTestWorld()
+        {
+            World = UWorld::CreateWorld(EWorldType::Game, false);
+            FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+            Context.SetCurrentWorld(World);
+            World->InitializeActorsForPlay(FURL());
+            World->BeginPlay();
+        }
+
+        ~FTestWorld()
+        {
+            GEngine->DestroyWorldContext(World);
+            World->DestroyWorld(false);
+        }
+
+        UInventoryComponent* MakeInventory()
+        {
+            AActor* Owner = World->SpawnActor<AActor>();
+            UInventoryComponent* Inventory = NewObject<UInventoryComponent>(Owner);
+            Inventory->RegisterComponent();   // the world is playing, so this runs BeginPlay: 8 empty slots
+            return Inventory;
+        }
+    };
+
+    UItemData* MakeItem(int32 MaxStack)
+    {
+        UItemData* Item = NewObject<UItemData>(GetTransientPackage());
+        Item->MaxStack = MaxStack;
+        return Item;
+    }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryStackingTest, "MyGame.Inventory.Stacking",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FInventoryStackingTest::RunTest(const FString& Parameters)
+{
+    FTestWorld Test;
+    UInventoryComponent* Inventory = Test.MakeInventory();
+    UItemData* Potion = MakeItem(5);
+
+    TestEqual(TEXT("All seven fit"), Inventory->AddItem(Potion, 7), 0);
+    TestEqual(TEXT("First stack is full"), Inventory->GetSlots()[0].Count, 5);
+    TestEqual(TEXT("Second stack has the rest"), Inventory->GetSlots()[1].Count, 2);
+    TestEqual(TEXT("CountOf adds the stacks"), Inventory->CountOf(Potion), 7);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryOverflowTest, "MyGame.Inventory.Overflow",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FInventoryOverflowTest::RunTest(const FString& Parameters)
+{
+    FTestWorld Test;
+    UInventoryComponent* Inventory = Test.MakeInventory();
+    UItemData* Key = MakeItem(1);
+
+    // 8 slots of 1 each: 2 of the 10 can't fit and must be handed back.
+    TestEqual(TEXT("Two left over"), Inventory->AddItem(Key, 10), 2);
+    TestEqual(TEXT("Eight stored"), Inventory->CountOf(Key), 8);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryRemoveTest, "MyGame.Inventory.Remove",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FInventoryRemoveTest::RunTest(const FString& Parameters)
+{
+    FTestWorld Test;
+    UInventoryComponent* Inventory = Test.MakeInventory();
+    UItemData* Arrow = MakeItem(5);
+    Inventory->AddItem(Arrow, 7);
+
+    TestEqual(TEXT("Removes across stacks"), Inventory->RemoveItem(Arrow, 6), 6);
+    TestEqual(TEXT("One left"), Inventory->CountOf(Arrow), 1);
+    TestEqual(TEXT("Can't remove what isn't there"), Inventory->RemoveItem(Arrow, 5), 1);
+    TestEqual(TEXT("Empty now"), Inventory->CountOf(Arrow), 0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLevelChecksEmptyWorldTest, "MyGame.LevelChecks.MissingPlayerStart",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FLevelChecksEmptyWorldTest::RunTest(const FString& Parameters)
+{
+    FTestWorld Test;
+    const TArray<FLevelProblem> Problems = ULevelCheckLibrary::FindProblems(Test.World);
+    const bool bFound = Problems.ContainsByPredicate([](const FLevelProblem& P)
+    {
+        return P.bError && P.Message.Contains(TEXT("No Player Start"));
+    });
+    TestTrue(TEXT("An empty level reports the missing Player Start"), bFound);
+    return true;
+}
+
+#endif
+```
+</Code>
+
+<Steps title="Run them">
+
+1. Build, open the editor: **Tools > Test Automation**. Find **MyGame** in the tree, tick it, **Start Tests**. Green means pass; a failure shows the `TestEqual` message with expected and actual values.
+2. Break something on purpose: change `AddItem` to stop one short of `MaxStack`. Run again: **Stacking** fails and tells you which line. Undo.
+3. From the command line, as a build machine would (no window, exits with a result):
+
+</Steps>
+
+<Code file="run-tests.bat" on="project folder" check="skip">
+```bat
+"C:\Program Files\Epic Games\UE_5.x\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "%CD%\MyGame.uproject" ^
+  -ExecCmds="Automation RunTests MyGame; Quit" -unattended -nullrhi -nosplash -nosound ^
+  -ReportExportPath="%CD%\Saved\TestReport" -log
+```
+</Code>
+
+The report folder gets an `index.json` with every result. A CI service (GitHub Actions, GitLab, Jenkins, TeamCity) runs this on every push. Because Unreal is large, CI usually runs on **your own machine** registered as a runner (a self-hosted runner) where the engine is already installed, not on a free cloud runner.
+
+<Callout kind="tip" title="What to test">
+Test rules and data, not looks: stacking, damage numbers, save and load round trips, the round timer. Tests are cheapest to write right after you fix a bug: write the test that would have caught it, then it can't come back unnoticed. For whole-game checks (can the player reach the exit?), place **Functional Test** actors in a test map; they run through the same window.
+</Callout>
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity's Test Runner with EditMode and PlayMode tests ≈ Unreal's automation tests (simple and spec tests) and functional tests. Editor windows with `EditorWindow` ≈ Editor Utility Widgets; Unity packages ≈ Unreal plugins.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Plugin module not found | Not built, or missing from the .uplugin | Build from the IDE; check the module name matches |
+| `LNK2019` for `ULevelCheckLibrary` | Game Build.cs doesn't depend on the plugin, or `LEVELCHECKS_API` missing | Add the dependency; export the class |
+| Tests don't appear | Flags don't include the current context, or `WITH_DEV_AUTOMATION_TESTS` is 0 | Use `EditorContext`; Development Editor build |
+| Inventory has 0 slots in a test | Component never began play | Register it in a world that has begun play (as above) |
+| Command line never exits | No `Quit`, or a test waits forever | Add `Quit`; use `-testexit="Automation Test Queue Empty"` as a backup |
+| Editor-only call breaks packaging | Editor function in a Runtime module | `#if WITH_EDITOR`, or move it to an Editor module |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Where does code for an editor menu button belong?', o:['A Runtime module','An Editor module, which never ships','The GameMode','A save file'], a:1, w:'Editor modules stay out of the game.'},
+  {q:'What does WITH_DEV_AUTOMATION_TESTS do here?', o:['Speeds up tests','Leaves the tests out of Shipping builds','Enables CI','Nothing'], a:1, w:'Tests are compiled only in non-shipping builds.'},
+  {q:'A TestEqual fails. What do you see?', o:['A crash','The message with expected and actual values, and the test marked failed','Nothing','A warning only in the log'], a:1, w:'Failures report both values.'},
+  {q:'Why do Unreal CI jobs usually run on a self-hosted runner?', o:['It\'s required','The engine is huge, so a machine with it installed is far faster than installing each time','Cloud runners can\'t run C++','Licences forbid it'], a:1, w:'Installing the engine per job is impractical.'},
+  {q:'Best moment to write a test?', o:['Never','Right after fixing a bug, so it can\'t return unnoticed','Only before release','When the game is finished'], a:1, w:'Regression tests are cheap and valuable.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. One more check
+
+Add a check: pickups (4-7) with no item set.
+
+<details>
+<summary>Show a solution</summary>
+
+The plugin shouldn't know about your game's classes (that would tie it to one project). Two clean ways: (1) give the library a **delegate or interface**: an `ILevelCheckable` interface with `GetProblems()`, implemented by `APickup` to report "no Item set"; the checker calls it on every actor that implements it. (2) Keep game-specific checks in the game module: a function `FindGameProblems` that calls the plugin's `FindProblems` and adds its own. Option 1 lets any class report its own problems, which scales well.
+</details>
+
+### 2. A save round-trip test
+
+Write the outline of a test that proves saving and loading the inventory (4-8) loses nothing.
+
+<details>
+<summary>Show a solution</summary>
+
+In a `FTestWorld`: make an inventory, add known items (3 potions, 1 key); build the save object as your save code does (copy slots to the `USaveGame`); **don't write to disk**, or use a test-only slot name and delete it after; clear the inventory; load from the save object; `TestEqual` each slot's item and count against the originals. Testing the conversion in memory keeps it fast and avoids leaving files behind.
+</details>
+
+### 3. A Python check before each build
+
+Write the idea of a script that fails if any texture over 2048 pixels is in /Game/Props.
+
+<details>
+<summary>Show a solution</summary>
+
+List assets under `/Game/Props`, load each `Texture2D` with `unreal.EditorAssetLibrary.load_asset`, read `blueprint_get_size_x()` and `blueprint_get_size_y()`, and collect any over 2048. Print them and, when run from the command line (`UnrealEditor-Cmd.exe MyGame.uproject -run=pythonscript -script=check_textures.py`), raise an exception so the job fails. The build machine runs it before packaging.
+</details>

@@ -1,0 +1,329 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Profiling with stats and Unreal Insights"
+sheet: s
+module: s1
+meta: about 3 hours · after Sheets 1–8 · 3 C++ files · 5-question quiz · 3 exercises
+lede: "Before you optimise anything, measure. You'll learn the frame budget, read stat unit to find which thread is slow, dig into it with stat commands, the GPU Visualizer and Unreal Insights, add your own named timers so your code shows up in the traces, and write a small tool that records frame times to a file so you can prove a change helped."
+video: nQdsY2a-Fn8
+videoNote: "NumenBrothers walk through the stat commands that tell you why the frame rate drops. The second video, from Shawnthebro, covers the basics of Unreal Insights."
+more:
+  - etkLE6BEKoM
+next:
+  href: lessons/optimisation/
+  label: "Next: optimisation"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>The frame budget
+
+<Fig name="s1-profiling" wide caption="Each frame, the <b>game thread</b> runs gameplay, the <b>render (draw) thread</b> prepares what to draw and the <b>GPU</b> draws it. They work in parallel, so the frame takes as long as the <b>slowest</b> one. Find that one first; work on the others gains nothing." />
+
+| Target | Frame budget |
+|---|---|
+| 30 fps | 33.3 ms |
+| 60 fps | 16.6 ms |
+| 90 fps (VR) | 11.1 ms |
+| 120 fps | 8.3 ms |
+
+<Callout kind="core" title="Measure in the right place">
+The editor costs time itself. Profile in **Standalone Game** at least, and for real numbers in a **packaged Development build** (10-3). Turn off **Smooth Frame Rate** and **VSync** while measuring, or every result is stuck at the cap. Measure the same spot, looking the same way, before and after each change.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Find the slow thread
+
+Open the console with the backtick key (`` ` ``) and type:
+
+| Command | Shows |
+|---|---|
+| `stat fps` | Frames per second and frame time |
+| `stat unit` | **Frame, Game, Draw, GPU** times in ms, plus RHIT (render hardware thread). The largest is your bottleneck |
+| `stat unitgraph` | The same as a graph over time: spikes become visible |
+| `t.MaxFPS 0` | Removes a frame-rate cap while testing |
+
+Read it like this:
+
+- **Game** highest: too much Tick, AI, physics, Blueprint work, spawning. Go to Step 2.
+- **Draw** highest: too many objects or draw calls to prepare. Look at `stat scenerendering` (mesh draw calls) and `stat initviews` (culling).
+- **GPU** highest: shading, shadows, Lumen, post-processing, overdraw from particles. Go to Step 3.
+- **Frame** much higher than all three: something stalls, often waiting on vsync or loading.
+
+## <span class="sec-tag">Step 2</span>Inside the game thread
+
+| Command | Shows |
+|---|---|
+| `stat game` | Tick time for actors and components, world tick, navigation |
+| `stat anim` | Animation Blueprint and skeletal mesh costs |
+| `stat ai`, `stat ai_behaviortree` | AI controllers and behavior trees |
+| `stat physics` | Physics simulation |
+| `stat dumpframe -ms=0.5` | Prints every timer over 0.5 ms for one frame to the log |
+| `stat MyGame` | Your own timers (below) |
+
+To see **your** code in these lists and in Insights, give it named timers:
+
+<Code file="MyGameStats.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Stats/Stats.h"
+
+// "stat MyGame" in the console shows every cycle stat in this group.
+DECLARE_STATS_GROUP(TEXT("MyGame"), STATGROUP_MyGame, STATCAT_Advanced);
+
+// Use in a .cpp, once per timer:
+//   DECLARE_CYCLE_STAT(TEXT("Squad: assign tokens"), STAT_SquadTokens, STATGROUP_MyGame);
+// then at the top of the function or block you want to time:
+//   SCOPE_CYCLE_COUNTER(STAT_SquadTokens);           // shows in "stat MyGame" and in Insights
+//   TRACE_CPUPROFILER_EVENT_SCOPE(USquadSubsystem::Assign);   // Insights only, no declaration needed
+```
+</Code>
+
+For example, in the squad subsystem from 6-6:
+
+```cpp
+DECLARE_CYCLE_STAT(TEXT("Squad: request token"), STAT_SquadRequestToken, STATGROUP_MyGame);
+
+bool USquadSubsystem::RequestToken(AActor* Requester, AActor* Target)
+{
+    SCOPE_CYCLE_COUNTER(STAT_SquadRequestToken);
+    // ...the code from 6-6...
+}
+```
+
+## <span class="sec-tag">Step 3</span>The GPU
+
+| Tool | Use |
+|---|---|
+| `stat gpu` | GPU time by pass: base pass, shadows, Lumen, translucency, post |
+| `ProfileGPU` (or **Ctrl+Shift+,**) | The **GPU Visualizer**: one frame, every pass as a tree with times |
+| **View Mode > Optimization Viewmodes** | Shader complexity, quad overdraw, light complexity: shows *where* on screen |
+| `r.ScreenPercentage 50` | If the GPU time halves, you're bound by pixels (resolution, overdraw, post) |
+| `stat rhi` | Draw calls and triangles sent to the GPU |
+
+## <span class="sec-tag">Step 4</span>Unreal Insights: a recording of everything
+
+`stat` commands show averages now. **Unreal Insights** records every timer on every thread for a stretch of play, so you can find the one 80 ms hitch and see exactly what ran in it.
+
+<Steps title="Record and read a trace">
+
+1. In the editor's bottom bar, open the **Trace** menu: tick the **cpu**, **gpu**, **frame** and **bookmark** channels and press **Start Trace**. For a packaged build, run it with `-trace=default,bookmark` instead.
+2. Play the slow part of the level for 20–30 seconds, then stop the trace.
+3. **Trace > Unreal Insights** opens the session browser: open the newest trace.
+4. **Frames** panel (top): each bar is a frame. Click the tallest spike.
+5. **Timing** panel: threads as rows, timers nested. Find the widest block under GameThread (or the GPU row) in that frame. Your `SCOPE_CYCLE_COUNTER` names appear here.
+6. **Timers** panel: totals for the selected range, sortable by time. Sort by **Exclusive** time to find the timer that is slow itself, not because of what it calls.
+
+</Steps>
+
+## <span class="sec-tag">Step 5</span>Prove it with numbers
+
+"It feels smoother" isn't evidence. This subsystem records frame times for a few seconds and writes the average, the median, the **1% low** (the frame time that the worst 1% of frames exceed, which is what players feel as stutter) and the number of hitches to a CSV file.
+
+<Code file="PerfCaptureSubsystem.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "PerfCaptureSubsystem.generated.h"
+
+// Console: mygame.PerfCapture 10 BeforeLOD   → records 10 s, appends a row to Saved/Profiling/PerfCaptures.csv
+UCLASS()
+class MYGAME_API UPerfCaptureSubsystem : public UTickableWorldSubsystem
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(BlueprintCallable, Category = "Profiling")
+    void StartCapture(float Seconds, const FString& Label);
+
+    UFUNCTION(BlueprintPure, Category = "Profiling")
+    bool IsCapturing() const { return bCapturing; }
+
+    virtual void Tick(float DeltaTime) override;
+    virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UPerfCaptureSubsystem, STATGROUP_Tickables); }
+
+    // Frames slower than this count as hitches (ms).
+    static constexpr float HitchMs = 50.f;
+
+private:
+    bool bCapturing = false;
+    float Remaining = 0.f;
+    FString CaptureLabel;
+    TArray<float> FrameMs;
+
+    void Finish();
+};
+```
+</Code>
+
+<Code file="PerfCaptureSubsystem.cpp" on="Source/MyGame/Private">
+```cpp
+#include "PerfCaptureSubsystem.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Misc/App.h"
+#include "Engine/World.h"
+#include "ProfilingDebugging/MiscTrace.h"
+
+// The console command. FAutoConsoleCommandWithWorldAndArgs registers itself when the module loads.
+static FAutoConsoleCommandWithWorldAndArgs GPerfCaptureCommand(
+    TEXT("mygame.PerfCapture"),
+    TEXT("Record frame times. Usage: mygame.PerfCapture <seconds> <label>"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+    {
+        if (!World) return;
+        const float Seconds = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 10.f;
+        const FString Label = Args.Num() > 1 ? Args[1] : TEXT("capture");
+        if (UPerfCaptureSubsystem* Perf = World->GetSubsystem<UPerfCaptureSubsystem>())
+        {
+            Perf->StartCapture(Seconds, Label);
+        }
+    }));
+
+void UPerfCaptureSubsystem::StartCapture(float Seconds, const FString& Label)
+{
+    bCapturing = true;
+    Remaining = FMath::Max(1.f, Seconds);
+    CaptureLabel = Label;
+    FrameMs.Reset();
+    FrameMs.Reserve(int32(Remaining * 240));
+    TRACE_BOOKMARK(TEXT("PerfCapture start: %s"), *Label);     // marks the spot in an Insights trace
+    UE_LOG(LogTemp, Display, TEXT("PerfCapture '%s' for %.0f s"), *Label, Remaining);
+}
+
+void UPerfCaptureSubsystem::Tick(float DeltaTime)
+{
+    if (!bCapturing)
+    {
+        return;
+    }
+    // Real (undilated) frame time, so slow motion or pause menus don't fake good numbers.
+    FrameMs.Add(float(FApp::GetDeltaTime() * 1000.0));
+    Remaining -= float(FApp::GetDeltaTime());
+    if (Remaining <= 0.f)
+    {
+        Finish();
+    }
+}
+
+void UPerfCaptureSubsystem::Finish()
+{
+    bCapturing = false;
+    TRACE_BOOKMARK(TEXT("PerfCapture end: %s"), *CaptureLabel);
+    if (FrameMs.Num() < 10)
+    {
+        return;
+    }
+
+    TArray<float> Sorted = FrameMs;
+    Sorted.Sort();                                   // fastest → slowest
+    float Sum = 0.f;
+    int32 Hitches = 0;
+    for (float Ms : Sorted)
+    {
+        Sum += Ms;
+        Hitches += Ms > HitchMs ? 1 : 0;
+    }
+    const float Average = Sum / Sorted.Num();
+    const float Median = Sorted[Sorted.Num() / 2];
+    const float OnePercentLow = Sorted[FMath::Min(Sorted.Num() - 1, int32(Sorted.Num() * 0.99f))];
+    const float Worst = Sorted.Last();
+
+    const FString Dir = FPaths::ProjectSavedDir() / TEXT("Profiling");
+    const FString Path = Dir / TEXT("PerfCaptures.csv");
+    FString Text;
+    if (!FPaths::FileExists(Path))
+    {
+        Text += TEXT("Label,Map,Frames,AvgMs,AvgFps,MedianMs,OnePercentLowMs,WorstMs,Hitches\n");
+    }
+    Text += FString::Printf(TEXT("%s,%s,%d,%.2f,%.1f,%.2f,%.2f,%.2f,%d\n"),
+        *CaptureLabel, *GetWorld()->GetMapName(), Sorted.Num(), Average, 1000.f / Average,
+        Median, OnePercentLow, Worst, Hitches);
+    FFileHelper::SaveStringToFile(Text, *Path, FFileHelper::EEncodingOptions::AutoDetect,
+                                  &IFileManager::Get(), FILEWRITE_Append);
+
+    UE_LOG(LogTemp, Display, TEXT("PerfCapture '%s': avg %.2f ms (%.1f fps), 1%% low %.2f ms, %d hitches → %s"),
+           *CaptureLabel, Average, 1000.f / Average, OnePercentLow, Hitches, *Path);
+}
+```
+</Code>
+
+<BP name="BP_PerfRun (optional)" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Delay|3 s (let loading settle)', 'fn:Get World Subsystem (Perf Capture)', 'fn:Start Capture|20, "FlyThrough"'],
+  ['ev:(same time)', 'fn:Play Level Sequence|SEQ_CameraFlyThrough'],
+]} note="For repeatable numbers, record while a <b>Sequencer camera</b> (8-6) flies the same path every time. Same path, same view, different build: now the CSV rows compare fairly." />
+
+<Callout kind="unity" title="Coming from Unity?">
+`stat unit` ≈ the Profiler's CPU/GPU overview; Unreal Insights ≈ the Profiler's Timeline view plus the Profile Analyzer; `SCOPE_CYCLE_COUNTER` ≈ `ProfilerMarker.Auto()`. The GPU Visualizer is closest to the Frame Debugger with timings.
+</Callout>
+
+## <span class="sec-tag">Memory</span>When it isn't speed
+
+| Command | Shows |
+|---|---|
+| `stat memory` | Memory by type |
+| `stat streaming` | Texture streaming pool: over budget means blurry textures |
+| `memreport -full` | Writes a full report (textures, meshes, objects by class) to `Saved/Profiling/MemReports` |
+| `obj list class=StaticMesh` | How many objects of a class are loaded and their sizes |
+| Insights with the **memory** channel | Allocations over time, to find leaks |
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Always exactly 60 or 120 fps | VSync or Smooth Frame Rate caps it | Turn them off; `t.MaxFPS 0` |
+| Numbers jump around | Measuring different views | Use a fixed camera or a fly-through sequence |
+| Your timer doesn't appear | Stats group not enabled, or code didn't run | `stat MyGame`; check the function runs |
+| Shipping build has no stats | Stats are compiled out in Shipping | Profile Development or Test builds |
+| Insights shows no GPU rows | gpu channel off | Enable it before starting the trace |
+| Editor build much slower than packaged | Editor overhead | Trust packaged numbers |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'stat unit shows Game 8 ms, Draw 6 ms, GPU 21 ms. What should you work on?', o:['AI and Tick','Draw calls','The GPU: shading, shadows, resolution, post','Nothing'], a:2, w:'The slowest thread sets the frame time.'},
+  {q:'What is the frame budget for 60 fps?', o:['60 ms','16.6 ms','6 ms','33.3 ms'], a:1, w:'1000 / 60 ≈ 16.6.'},
+  {q:'You halve the screen percentage and the GPU time barely changes. What does it suggest?', o:['Pixel-bound','Not pixel-bound: the cost is per object or per vertex (geometry, shadows, draw work)','The CPU is slow','Nothing'], a:1, w:'Pixel costs scale with resolution.'},
+  {q:'Why is the 1% low more telling than the average?', o:['It\'s easier','Stutters are rare long frames that averages hide','It\'s required by Steam','It isn\'t'], a:1, w:'Players feel hitches.'},
+  {q:'What does SCOPE_CYCLE_COUNTER give you?', o:['Faster code','A named timer that appears in stat commands and Insights','A log line','A crash report'], a:1, w:'It makes your code visible to the profilers.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Your three worst costs
+
+Pick your biggest level. Find and write down its three largest costs, with numbers and the tool that showed each.
+
+<details>
+<summary>Show a solution</summary>
+
+A good report reads like: "Standalone, 1440p, Epic settings, looking down the main street. stat unit: Game 7.1, Draw 5.4, GPU 18.9 ms. GPU Visualizer: Lumen scene lighting 5.2 ms, shadow depths 4.1 ms, translucency (fountain spray) 2.8 ms." Each line has the tool, the number and the condition. That list is the plan for 10-2: start with the largest.
+</details>
+
+### 2. Catch a hitch
+
+Every time an enemy group spawns, the game freezes for a moment. How do you find the cause?
+
+<details>
+<summary>Show a solution</summary>
+
+Record an Insights trace (cpu, frame, bookmark, and **loadtime** if assets may be loading) while it happens. In the Frames panel, click the tall spike; in Timing, look at what fills that frame on the GameThread. Typical answers: synchronous asset loading (`LoadObject` or hard references pulling in meshes and sounds on spawn: fix with soft references and async loading from 4-9), constructing many actors at once (spread spawns over frames or pool them), or shader compilation the first time an effect appears (warm it up on a loading screen, or use a PSO cache in the packaged game).
+</details>
+
+### 3. Before and after
+
+Use `mygame.PerfCapture` to show whether disabling a light's shadows helps.
+
+<details>
+<summary>Show a solution</summary>
+
+Stand in the same place (or use the fly-through). Run `mygame.PerfCapture 15 ShadowsOn`. Untick **Cast Shadows** on the light, run `mygame.PerfCapture 15 ShadowsOff`. Open `Saved/Profiling/PerfCaptures.csv` in a spreadsheet: compare AvgMs and OnePercentLowMs. Repeat each run twice; if the runs of the same setting differ by more than the change between settings, the difference is noise, not your change.
+</details>

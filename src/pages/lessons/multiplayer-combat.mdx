@@ -541,7 +541,7 @@ class MYGAME_API AArenaGameMode : public AGameModeBase
 
 public:
     // Called by a shooter on the server when it dies.
-    void PlayerKilled(ANetShooter* Victim, AController* Killer);
+    virtual void PlayerKilled(ANetShooter* Victim, AController* Killer);
 
 protected:
     UPROPERTY(EditDefaultsOnly, Category = "Arena", meta = (Units = "s"))

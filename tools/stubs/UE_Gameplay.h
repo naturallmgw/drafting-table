@@ -233,7 +233,8 @@ struct FDateTime { static FDateTime Now(); static FDateTime UtcNow(); FString To
 struct FPlatformTime { static double Seconds(); static uint32 Cycles(); };
 struct FPlatformProcess { static void Sleep(float S); };
 struct FPaths { static FString ProjectDir(); static FString ProjectSavedDir(); static FString ProjectContentDir(); static FString ProjectConfigDir(); static FString Combine(const FString& a, const FString& b); static FString Combine(const FString& a, const FString& b, const FString& c); static FString GetBaseFilename(const FString& P, bool bRemovePath = true); static FString GetExtension(const FString& P, bool bDot = false); static bool FileExists(const FString& P); };
-struct FFileHelper { static bool LoadFileToString(FString& Out, const TCHAR* Path); static bool SaveStringToFile(const FString& S, const TCHAR* Path); static bool LoadFileToStringArray(TArray<FString>& Out, const TCHAR* Path); static bool SaveArrayToFile(const TArray<uint8>& D, const TCHAR* Path); static bool LoadFileToArray(TArray<uint8>& D, const TCHAR* Path); };
+class IFileManager; enum EFileWrite { FILEWRITE_None = 0, FILEWRITE_Append = 8 };
+struct FFileHelper { enum class EEncodingOptions { AutoDetect, ForceAnsi, ForceUnicode, ForceUTF8, ForceUTF8WithoutBOM }; static bool SaveStringToFile(const FString& S, const TCHAR* Path, EEncodingOptions E, IFileManager* FM = nullptr, uint32 Flags = 0); static bool LoadFileToString(FString& Out, const TCHAR* Path); static bool SaveStringToFile(const FString& S, const TCHAR* Path); static bool LoadFileToStringArray(TArray<FString>& Out, const TCHAR* Path); static bool SaveArrayToFile(const TArray<uint8>& D, const TCHAR* Path); static bool LoadFileToArray(TArray<uint8>& D, const TCHAR* Path); };
 class IFileManager { public: static IFileManager& Get(); bool Delete(const TCHAR* P); void FindFiles(TArray<FString>& Out, const TCHAR* Dir, const TCHAR* Ext); };
 struct FMemoryWriter : FArchive { FMemoryWriter(TArray<uint8>& D, bool bPersistent = false); };
 struct FMemoryReader : FArchive { FMemoryReader(const TArray<uint8>& D, bool bPersistent = false); };
@@ -302,3 +303,5 @@ class UGameplayTagAssetInterface : public UInterface {};
 class UGameplayTagsManager { public: static UGameplayTagsManager& Get(); FGameplayTag RequestGameplayTag(FName N, bool bError = true) const; };
 
 #include "UE_More.h"
+
+struct FApp { static double GetDeltaTime(); static double GetCurrentTime(); static FString GetProjectName(); static FString GetBuildVersion(); };

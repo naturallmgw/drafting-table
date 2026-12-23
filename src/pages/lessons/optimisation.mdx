@@ -1,0 +1,263 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Optimisation: scalability, LODs and World Partition"
+sheet: s
+module: s2
+meta: about 4 hours · after 10-1 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "With the profiler pointing at the slow thread, now you fix it. You'll learn the usual cures for each kind of cost: scalability settings and the GPU, LODs, HLODs and Nanite for geometry, culling and draw calls for the render thread, cutting Tick for the game thread, and World Partition so big worlds only load what's near. You'll write a component that slows down updates for things far from the camera, and take a heavy level to a steady 60."
+video: -vFp-I4m5zM
+videoNote: "OG RITO goes through the main optimisation settings in UE5: textures, shadows, culling, Nanite and Lumen. Long, but you can jump to the part your profile pointed at."
+buildsOn:
+  - profiling
+next:
+  href: lessons/packaging/
+  label: "Next: packaging for Windows and Android"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Spend effort where it shows
+
+<Fig name="s2-optimisation" wide caption="Most of a world is far from the player or out of view. Give near things full detail and every-frame updates; give distant things simpler meshes and fewer updates; don't load what's far outside the play area at all. Always change one thing, then measure again with the tools from 10-1." />
+
+| Bottleneck (from `stat unit`) | First things to try |
+|---|---|
+| **GPU** | Scalability level, shadows (fewer shadow-casting lights, Virtual Shadow Map settings), Lumen quality, screen percentage with TSR upscaling, translucency and particle overdraw, post-process |
+| **Draw** (render thread) | Fewer separate meshes (merge, instanced static meshes, HLODs), cull distances, Nanite for heavy static meshes |
+| **Game** | Turn off unneeded Tick, slower tick intervals, timers instead of Tick, fewer physics bodies, cheaper AI, pooling instead of spawning |
+| **Hitches** | Async loading, pooling, shader warm-up, streaming instead of loading everything |
+
+## <span class="sec-tag">Step 1</span>Scalability: let players choose
+
+Unreal groups its costly settings into **scalability groups**, each with levels 0 (Low) to 3 (Epic) and 4 (Cinematic): view distance, anti-aliasing, shadows, global illumination, reflections, post-processing, textures, effects, foliage and shading. The graphics menu in 7-2 already sets the overall level through `UGameUserSettings`.
+
+| Console | Effect |
+|---|---|
+| `sg.ShadowQuality 1` | Just shadows to Medium |
+| `sg.GlobalIlluminationQuality 2` | Lumen to High |
+| `r.ScreenPercentage 70` | Render at 70% resolution, upscale (with TSR) |
+| `r.Streaming.PoolSize 1500` | Texture streaming pool in MB |
+
+Test the **Low** level as seriously as Epic: that's what slower PCs and the Steam Deck will run. Each group's levels are defined in `Config/DefaultScalability.ini`; override a level there to fit your game.
+
+## <span class="sec-tag">Step 2</span>Geometry: LODs, HLODs and Nanite
+
+- **Nanite** (static meshes, and in recent versions foliage and skinned meshes as experimental options): a dense mesh streams only the triangles that matter on screen. Turn it on per mesh (**Enable Nanite Support**). Great for rock, architecture, props; it also removes most LOD work for them.
+- **LODs** for everything else, especially skeletal meshes and anything translucent: in the Static or Skeletal Mesh editor, **LOD Settings > Number of LODs** (3–4) generates simpler versions; set **Screen Size** for when each takes over.
+- **HLODs** (Hierarchical LODs): far away, whole groups of actors are replaced by one merged, simplified mesh. With World Partition, set up HLOD layers and build them (**Build > Build HLODs**).
+- **Instancing**: hundreds of the same mesh (fences, crates, trees) as an **Instanced Static Mesh** or **Hierarchical Instanced Static Mesh** component, or placed with foliage tools or PCG (8-4), cost a few draw calls instead of hundreds.
+- **Cull Distance Volumes** hide small props beyond a distance.
+
+## <span class="sec-tag">Step 3</span>Tick: the game thread's biggest habit
+
+Every actor and component that ticks costs time each frame, even when it does nothing. Rules of thumb:
+
+1. **Off by default.** In **Project Settings > Engine > General Settings**, untick *Can Blueprint Tick by Default*. In C++, only set `PrimaryActorTick.bCanEverTick = true` when needed.
+2. **Events and timers instead.** Checking something every frame? Use a delegate (when it changes) or a timer (every 0.2 s). The Interactor in 4-7 already checks ten times a second, not every frame.
+3. **Slower when far.** The component below makes it automatic.
+
+<Code file="TickThrottleComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "TickThrottleComponent.generated.h"
+
+// Add to busy actors (enemies, NPCs, machines). Slows their ticking with distance from the camera.
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UTickThrottleComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UTickThrottleComponent();
+
+    UFUNCTION(BlueprintPure, Category = "Throttle") int32 GetLevel() const { return CurrentLevel; }
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditAnywhere, Category = "Throttle", meta = (Units = "cm")) float NearDistance = 1500.f;
+    UPROPERTY(EditAnywhere, Category = "Throttle", meta = (Units = "cm")) float FarDistance = 4000.f;
+    UPROPERTY(EditAnywhere, Category = "Throttle", meta = (Units = "s")) float MidInterval = 0.1f;
+    UPROPERTY(EditAnywhere, Category = "Throttle", meta = (Units = "s")) float FarInterval = 0.5f;
+    // Not on screen recently and not near: tick this slowly.
+    UPROPERTY(EditAnywhere, Category = "Throttle", meta = (Units = "s")) float HiddenInterval = 1.f;
+    UPROPERTY(EditAnywhere, Category = "Throttle", meta = (Units = "s")) float CheckInterval = 0.25f;
+
+private:
+    FTimerHandle CheckTimer;
+    int32 CurrentLevel = -1;     // 0 near, 1 mid, 2 far, 3 hidden
+
+    void Check();
+    void Apply(int32 Level);
+};
+```
+</Code>
+
+<Code file="TickThrottleComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "TickThrottleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Kismet/GameplayStatics.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
+
+UTickThrottleComponent::UTickThrottleComponent()
+{
+    PrimaryComponentTick.bCanEverTick = false;      // it only needs its timer
+}
+
+void UTickThrottleComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    if (GetNetMode() == NM_DedicatedServer)
+    {
+        return;                                     // no camera on a server (see exercise 2)
+    }
+    // Skeletal meshes: skip pose updates when off screen, and let distant ones animate at a lower rate.
+    TArray<USkeletalMeshComponent*> Meshes;
+    GetOwner()->GetComponents(Meshes);
+    for (USkeletalMeshComponent* Mesh : Meshes)
+    {
+        Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickMontagesWhenNotRendered;
+        Mesh->bEnableUpdateRateOptimizations = true;
+    }
+    // Stagger the checks so a hundred enemies don't all check on the same frame.
+    const float FirstDelay = FMath::FRandRange(0.f, CheckInterval);
+    GetWorld()->GetTimerManager().SetTimer(CheckTimer, this, &UTickThrottleComponent::Check, CheckInterval, true,
+                                           FirstDelay);
+}
+
+void UTickThrottleComponent::Check()
+{
+    const APlayerCameraManager* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
+    if (!Camera)
+    {
+        return;
+    }
+    const double Distance = FVector::Dist(Camera->GetCameraLocation(), GetOwner()->GetActorLocation());
+    const bool bSeen = GetOwner()->WasRecentlyRendered(0.5f);
+
+    int32 Level = 0;
+    if (Distance > FarDistance)        Level = 2;
+    else if (Distance > NearDistance)  Level = 1;
+    if (!bSeen && Level > 0)           Level = 3;   // near things stay full rate even behind you: they may hit you
+
+    if (Level != CurrentLevel)
+    {
+        Apply(Level);
+    }
+}
+
+void UTickThrottleComponent::Apply(int32 Level)
+{
+    CurrentLevel = Level;
+    const float Interval = Level == 0 ? 0.f : Level == 1 ? MidInterval : Level == 2 ? FarInterval : HiddenInterval;
+
+    AActor* Owner = GetOwner();
+    Owner->SetActorTickInterval(Interval);
+    TArray<UActorComponent*> Components;
+    Owner->GetComponents(Components);
+    for (UActorComponent* C : Components)
+    {
+        if (C != this && !C->IsA<USkeletalMeshComponent>())   // meshes are handled by their own settings
+        {
+            C->SetComponentTickInterval(Interval);
+        }
+    }
+}
+```
+</Code>
+
+<Callout kind="warn" title="Ticks that run less often must use DeltaTime">
+At a 0.5 s interval, `DeltaTime` is about 0.5. Code that moves by `Speed * DeltaTime` still moves the right distance; code that adds a fixed amount per tick (a counter, `+= 1`) now runs slower. That's one more reason to always scale by DeltaTime. Movement components and AI movement are unaffected because the Character Movement Component ticks on its own.
+</Callout>
+
+For many similar actors, Unreal's **Significance Manager** plugin does the same job more generally: every object gets a significance score each frame and you decide what each level costs. This component is the small version you can read in one go.
+
+## <span class="sec-tag">Step 4</span>World Partition: load what's near
+
+<Steps title="Open-world streaming">
+
+1. New maps from the **Open World** template use World Partition already. For an old map: **Tools > Convert Level** to World Partition (make a copy first).
+2. Open **Window > World Partition > World Partition Editor**: the map is a grid of cells. In **World Settings > World Partition Setup**, set the runtime grid's **Cell Size** and **Loading Range** (start with 12800 and 25600 cm).
+3. Actors stream in and out with distance to the player automatically. Mark ones that must always stay loaded (a quest manager) by unticking **Is Spatially Loaded**.
+4. **Data Layers** group actors you load by state: a "night" layer, a "village burned" layer. Switch them at runtime with the Data Layer Manager.
+5. Build HLODs so distant cells still show something cheap.
+6. Watch it work: `wp.Runtime.ToggleDrawRuntimeHash2D` draws the streaming grid on screen.
+
+</Steps>
+
+Smaller games with separate levels use **Level Streaming** instead: a persistent level plus sub-levels loaded by trigger volumes or `UGameplayStatics::LoadStreamLevel`.
+
+## <span class="sec-tag">Build</span>30 to 60: a worked plan
+
+| Step | Change | Typical gain |
+|---|---|---|
+| 1 | Measure: `stat unit`, GPU Visualizer, fly-through capture (10-1) | Know the bottleneck |
+| 2 | GPU-bound with many shadow-casting point lights: turn off shadows on small fill lights | 2–5 ms GPU |
+| 3 | Turn on Nanite for the high-poly rocks and buildings | Draw and GPU |
+| 4 | Instance the 600 fence posts | Draw thread |
+| 5 | Particle smoke overdraw: smaller sprites, fewer layers, lower spawn rate on Low | GPU |
+| 6 | 40 NPCs ticking: Tick Throttle on each, timers for their checks | 1–3 ms Game |
+| 7 | Measure again; repeat on the next biggest cost | Steady 60 |
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Throttled enemies move in jumps | Moving in Tick by a fixed step | Scale by DeltaTime, or let movement components move them |
+| Popping when LODs switch | Screen sizes too aggressive | Adjust LOD screen sizes; dithered LOD transitions in the material |
+| Nanite mesh looks wrong or is slow | Translucent or masked materials, or very small meshes | Keep Nanite for opaque, dense meshes |
+| Things vanish in the distance | Cull distance or World Partition range too short | Raise it, or provide HLODs |
+| Blurry textures | Streaming pool too small | Raise `r.Streaming.PoolSize`, or smaller textures |
+| Better average, worse stutter | Batched work into fewer, bigger frames | Check the 1% low too, not just the average |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'The Draw thread is your bottleneck with 4,000 small props. What helps most?', o:['Lower shadow quality','Instancing, merging or HLODs to cut draw calls','Turning off Tick','Lower texture resolution'], a:1, w:'Draw cost scales with separate objects.'},
+  {q:'Why stagger the Tick Throttle checks with a random first delay?', o:['To look natural','So many actors don\'t all do their check on the same frame','It\'s required by timers','To save memory'], a:1, w:'Spread work across frames.'},
+  {q:'What does an HLOD replace?', o:['A texture','A group of distant actors with one simplified merged mesh','A light','The skybox'], a:1, w:'Hierarchical LODs merge far actors.'},
+  {q:'A Tick that adds 1 to a counter now runs at a 0.5 s interval. What happens?', o:['Nothing','The counter goes up much more slowly; use DeltaTime-based logic','It crashes','It runs faster'], a:1, w:'Fixed-step logic depends on tick rate.'},
+  {q:'What does World Partition do at runtime?', o:['Compresses textures','Loads and unloads grid cells of the world by distance to the player','Splits the game into threads','Partitions memory'], a:1, w:'Streaming by distance.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Kill the Blueprint ticks
+
+Find every Blueprint in your project that ticks and decide what each should use instead.
+
+<details>
+<summary>Show a solution</summary>
+
+Search the Content Browser for Blueprints with an **Event Tick** node (right-click a folder > **Find in Blueprints** for "Event Tick"). For each: if it reacts to a change (health, a door state), switch to the event or delegate; if it polls (distance checks), use a timer at 0.1–0.5 s; if it animates (a rotating pickup), use a **Rotating Movement** component or material animation (World Position Offset), which cost almost nothing. Untick **Start with Tick Enabled** on any that keep Tick only for rare moments, and enable it when needed.
+</details>
+
+### 2. Throttling on a dedicated server
+
+The server has no camera, but 30 AI soldiers tick there. How would you adapt the throttle?
+
+<details>
+<summary>Show a solution</summary>
+
+Measure distance to the **nearest player pawn** instead of the camera: loop the PlayerControllers (`GetWorld()->GetPlayerControllerIterator()`) and take the minimum distance to their pawns. Drop the `WasRecentlyRendered` test (nothing renders on a server). Be more careful about how slow you go: AI that fights a player must react at full rate, so keep Level 0 out to the AI's sight radius. Also consider the server's own **net update frequency** for those actors (9-1) and dormancy for idle ones.
+</details>
+
+### 3. A lighter Low setting
+
+On Low, your forest still runs at 35 fps on an older laptop. Name four changes for Low only.
+
+<details>
+<summary>Show a solution</summary>
+
+In `DefaultScalability.ini` (or per-asset scalability settings): (1) foliage density lower at `sg.FoliageQuality 0` (foliage types have a **Scalable** option tied to it); (2) shorter shadow distance and fewer cascades for the sun on `sg.ShadowQuality 0`; (3) Lumen off at `sg.GlobalIlluminationQuality 0` (fall back to sky light and screen-space AO); (4) lower screen percentage with TSR. Also Niagara systems can scale spawn counts by effects quality. Measure each with the capture tool so you keep only what helps.
+</details>

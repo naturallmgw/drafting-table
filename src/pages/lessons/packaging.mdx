@@ -1,0 +1,299 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Packaging for Windows and Android"
+sheet: s
+module: s3
+meta: about 3 hours · after 10-2 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "A game is only finished when someone else can run it. You'll set up the project for packaging, understand what building, cooking and staging do, make Development and Shipping builds for Windows, set up Android and make an APK, keep debug tools out of the Shipping build, show a version number on the menu, and see what uploading to itch.io and Steam involves."
+video: s2li8aSZL1w
+videoNote: "edepot goes from an empty project to a packaged, runnable game in about ten minutes: a quick view of the whole path before the details here."
+buildsOn:
+  - health-damage
+next:
+  href: lessons/plugins-tools/
+  label: "Next: plugins, editor tools and automated tests"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>From project to folder
+
+<Fig name="s3-packaging" wide caption="<b>Build</b> compiles your C++ for the platform. <b>Cook</b> converts every needed asset into the platform's own format (textures compressed for that GPU, shaders compiled). <b>Stage</b> gathers it in one folder; <b>Package</b> puts content in pak or IoStore container files. The archived folder is what players get." />
+
+| Configuration | Has | Use for |
+|---|---|---|
+| **Debug / DebugGame** | Full debugging, slow | Stepping through your code in an IDE |
+| **Development** | Logs, console, stat commands, `check()` | Testing, profiling, playtests |
+| **Test** | Like Shipping but with some stats and console | Final performance checks |
+| **Shipping** | No console, no stats, no debug code, smallest and fastest | What players get |
+
+## <span class="sec-tag">Step 1</span>Project settings before the first package
+
+<Steps title="Project Settings">
+
+1. **Project > Description**: Project Name, Company Name, **Project Version** (e.g. 0.3.0), Homepage. The version shows up in crash reports and on your menu (Step 3).
+2. **Project > Maps & Modes**: **Game Default Map** = your main menu (players start there); Editor Startup Map is just for you.
+3. **Project > Packaging**: **List of maps to include in a packaged build**: add every map (menu, lobby, levels). Unlisted maps that nothing references won't be cooked, and `OpenLevel` to them fails only in the packaged game.
+4. Still in Packaging: **Use Pak File** on, **Use Io Store** on (faster loading), **Include Prerequisites installer** on (installs the Visual C++ runtime players may lack), **Include Crash Reporter** on for playtests.
+5. **Platforms > Windows**: the game icon (a 256×256 .ico) and splash screen.
+6. In **Additional Asset Directories to Cook**, add folders of assets loaded only by path (e.g. data assets found with the Asset Manager in 4-9), or register them as primary assets.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>A Windows build
+
+<Steps title="Package for Windows">
+
+1. **Platforms** (toolbar) > **Windows** > **Development** > **Package Project**. Pick an empty output folder outside the project.
+2. The **Output Log** shows building, then cooking (slow the first time: shaders compile), then staging. A green "Packaging succeeded" means done. If it fails, search the log for the first line with `Error:`; the last error is usually just "packaging failed".
+3. Run `Windows/MyGame.exe`. Test everything: menu, every map, saving and loading (packaged games save in `%LOCALAPPDATA%/MyGame/Saved/SaveGames`), settings, quitting.
+4. Switch the configuration to **Shipping** and package again for players. Tick **For Distribution** in Packaging when it's a release.
+5. Zip the `Windows` folder. That zip is your game.
+
+</Steps>
+
+The same job from the command line, which build machines use:
+
+<Code file="package-windows.bat" on="project folder" check="skip">
+```bat
+"C:\Program Files\Epic Games\UE_5.x\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun ^
+  -project="%CD%\MyGame.uproject" -platform=Win64 -clientconfig=Shipping ^
+  -build -cook -stage -pak -iostore -archive -archivedirectory="%CD%\Builds" ^
+  -prereqs -nop4 -utf8output
+```
+</Code>
+
+## <span class="sec-tag">Step 3</span>Keep debug tools out of Shipping
+
+Two habits make Shipping builds clean: debug code inside `#if !UE_BUILD_SHIPPING`, and cheats in a **Cheat Manager**, which Unreal leaves out of Shipping builds by default.
+
+<Code file="BuildInfoLibrary.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+#include "BuildInfoLibrary.generated.h"
+
+UCLASS()
+class MYGAME_API UBuildInfoLibrary : public UBlueprintFunctionLibrary
+{
+    GENERATED_BODY()
+
+public:
+    // "v0.3.0 · Development · Windows". Put it in a corner of the main menu.
+    UFUNCTION(BlueprintPure, Category = "Build")
+    static FString GetVersionLabel();
+
+    UFUNCTION(BlueprintPure, Category = "Build")
+    static bool IsShippingBuild();
+
+    // Development and Test builds only: draws the label on screen for screenshots in bug reports.
+    UFUNCTION(BlueprintCallable, Category = "Build")
+    static void ShowDebugWatermark();
+};
+```
+</Code>
+
+<Code file="BuildInfoLibrary.cpp" on="Source/MyGame/Private">
+```cpp
+#include "BuildInfoLibrary.h"
+#include "GeneralProjectSettings.h"
+#include "Kismet/GameplayStatics.h"
+#include "Engine/Engine.h"
+
+static const TCHAR* ConfigurationName()
+{
+#if UE_BUILD_SHIPPING
+    return TEXT("Shipping");
+#elif UE_BUILD_TEST
+    return TEXT("Test");
+#elif UE_BUILD_DEVELOPMENT
+    return TEXT("Development");
+#else
+    return TEXT("Debug");
+#endif
+}
+
+FString UBuildInfoLibrary::GetVersionLabel()
+{
+    const UGeneralProjectSettings* Project = GetDefault<UGeneralProjectSettings>();
+    return FString::Printf(TEXT("v%s · %s · %s"), *Project->ProjectVersion, ConfigurationName(),
+                           *UGameplayStatics::GetPlatformName());
+}
+
+bool UBuildInfoLibrary::IsShippingBuild()
+{
+    return UE_BUILD_SHIPPING != 0;
+}
+
+void UBuildInfoLibrary::ShowDebugWatermark()
+{
+#if !UE_BUILD_SHIPPING
+    // This whole block doesn't exist in Shipping: no code, no text, nothing to find.
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(-1, 1e6f, FColor::White, GetVersionLabel());
+    }
+#endif
+}
+```
+</Code>
+
+<Code file="DevCheatManager.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/CheatManager.h"
+#include "DevCheatManager.generated.h"
+
+// Console commands for testing. Set as Cheat Class on your PlayerController Blueprint.
+UCLASS()
+class MYGAME_API UDevCheatManager : public UCheatManager
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(Exec) void HealMe();
+    UFUNCTION(Exec) void Hurt(float Amount);
+    UFUNCTION(Exec) void Version();
+};
+```
+</Code>
+
+<Code file="DevCheatManager.cpp" on="Source/MyGame/Private">
+```cpp
+#include "DevCheatManager.h"
+#include "HealthComponent.h"
+#include "BuildInfoLibrary.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/Pawn.h"
+#include "Kismet/GameplayStatics.h"
+#include "Engine/Engine.h"
+
+void UDevCheatManager::HealMe()
+{
+    APawn* Pawn = GetOuterAPlayerController()->GetPawn();
+    if (UHealthComponent* Health = Pawn ? Pawn->FindComponentByClass<UHealthComponent>() : nullptr)
+    {
+        Health->ResetHealth();
+    }
+}
+
+void UDevCheatManager::Hurt(float Amount)
+{
+    APawn* Pawn = GetOuterAPlayerController()->GetPawn();
+    if (Pawn)
+    {
+        UGameplayStatics::ApplyDamage(Pawn, Amount, GetOuterAPlayerController(), Pawn, nullptr);
+    }
+}
+
+void UDevCheatManager::Version()
+{
+    if (GEngine)
+    {
+        GEngine->AddOnScreenDebugMessage(-1, 5.f, FColor::Cyan, UBuildInfoLibrary::GetVersionLabel());
+    }
+}
+```
+</Code>
+
+In a Development build, open the console and type `HealMe` or `Hurt 30`. In Shipping there's no console and no cheat manager. (In multiplayer, cheats only run where the game allows them; by default that's single player and the listen-server host.)
+
+<BP name="WBP_MainMenu (corner label)" graph="Event Graph" rows={[
+  ['ev:Event Construct', 'fn:Get Version Label', 'fn:VersionText → Set Text'],
+]} note="A version on screen saves hours: every playtest screenshot and bug report tells you which build it came from." />
+
+## <span class="sec-tag">Step 4</span>Android
+
+<Steps title="Set up once">
+
+1. Check Epic's **Android development requirements** page for your engine version: it lists the exact Android Studio, SDK, NDK and Java versions. Versions that don't match are the most common cause of failed Android builds.
+2. Install that Android Studio; run the engine's `Engine/Extras/Android/SetupAndroid.bat` to fetch the SDK and NDK it expects. Restart the editor.
+3. **Project Settings > Platforms > Android**: **Package Name** (`com.yourname.mygame`), **Minimum SDK** and **Target SDK** versions as the requirements say, tick **Accept SDK License**.
+4. **Platforms > Android SDK**: check the SDK, NDK and Java paths are filled.
+
+</Steps>
+
+<Steps title="Build and install">
+
+1. On your phone: enable **Developer options** and **USB debugging**; connect it. `adb devices` (from the SDK's platform-tools) should list it.
+2. **Platforms > Android > Package Project** (texture format **ASTC** suits most current phones). The output has an `.apk` (or an `.aab` for Google Play) and an install `.bat`.
+3. Run `Install_MyGame-arm64.bat` with the phone connected, or **Platforms > Android > (your device) > Launch** to build and run in one step.
+4. Expect to scale down: mobile uses the **mobile renderer** settings, Lumen and Nanite aren't the default there, and touch input needs its own mappings (an Input Mapping Context for touch, or the on-screen virtual joystick).
+
+</Steps>
+
+## <span class="sec-tag">Shipping it</span>Stores at a glance
+
+| Store | What you upload | Notes |
+|---|---|---|
+| **itch.io** | The zipped Windows folder (or use their `butler` tool) | Free; great for jams and demos |
+| **Steam** | Builds through SteamPipe (Steamworks SDK upload tool) | Steam Direct fee per game; store page review; App ID replaces 480 from 9-4 |
+| **Epic Games Store** | Builds through the developer portal | Application and review |
+| **Google Play** | An `.aab` signed with your upload key | Developer account fee; target SDK rules change yearly |
+
+Each store has its own agreements and forms; read them when you get there.
+
+<Callout kind="unity" title="Coming from Unity?">
+**Build Settings > Build** is Unreal's **Package Project**; Development Build ≈ Development, release ≈ Shipping. Unreal's **cook** step is like Unity's asset import and build pipeline happening at package time; "Scenes in Build" ≈ **List of maps to include**.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Packaged game opens a black screen | Game Default Map not set, or a map not cooked | Set it; list all maps in Packaging |
+| Works in the editor, crashes packaged | Asset loaded by path wasn't cooked, or editor-only code | Add the folder to cook; check the crash log in `Saved/Logs` |
+| "Unknown cook failure" | One broken asset | Search the log for the first error; fix or delete that asset |
+| `UnrealBuildTool` errors only when packaging | Editor-only modules or includes in runtime code | Move editor code into an Editor module (10-4) or `#if WITH_EDITOR` |
+| Android build can't find the SDK | Versions or paths don't match the requirements | Re-run the setup with the listed versions |
+| Players get "VCRUNTIME missing" | Prerequisites not included | Include Prerequisites installer |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does cooking do?', o:['Compiles C++','Converts assets to the target platform\'s format','Uploads to Steam','Compresses the zip'], a:1, w:'Cook = assets for the platform.'},
+  {q:'Which build do players get?', o:['Debug','Development','Shipping','DebugGame'], a:2, w:'Shipping has no debug tools and runs fastest.'},
+  {q:'Code inside #if !UE_BUILD_SHIPPING ...', o:['Runs only in Shipping','Doesn\'t exist in Shipping builds at all','Runs on servers only','Is a comment'], a:1, w:'It\'s compiled out.'},
+  {q:'The packaged game can\'t open a level the editor opens fine. Likely?', o:['The level wasn\'t cooked: add it to the maps to include','The GPU is slow','The save game','Steam'], a:0, w:'Only referenced or listed maps are cooked.'},
+  {q:'Why show the version number on the menu?', o:['Looks professional','Every screenshot and bug report says which build it came from','Steam requires it','It speeds up loading'], a:1, w:'Bug reports need the build.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A playtest build
+
+Make a build to send to three friends for feedback. What do you include and what do you set?
+
+<details>
+<summary>Show a solution</summary>
+
+A **Development** build (so you get logs and a console if needed) or **Test**, with the crash reporter included, the version shown on the menu, and the prerequisites installer. Zip the folder with a short README: how to run it, what to test, how to send feedback, and where the logs are (`%LOCALAPPDATA%/MyGame/Saved/Logs`) so they can attach them to a bug report. Bump the Project Version for each build you send.
+</details>
+
+### 2. A debug overlay that never ships
+
+You want an F3 overlay with FPS, position and AI states during development only. How do you guarantee it's absent from Shipping?
+
+<details>
+<summary>Show a solution</summary>
+
+Put the drawing code in `#if !UE_BUILD_SHIPPING` blocks (for example in your HUD's `DrawHUD`), and bind F3 to a console command or cheat (`UFUNCTION(Exec)` in the Dev Cheat Manager) instead of a gameplay input action. Then Shipping has neither the code nor a way to call it. For Blueprint-only debug widgets, create them only when `Is Shipping Build` is false, or put them in a folder that isn't cooked.
+</details>
+
+### 3. Smaller download
+
+Your Windows build is 6 GB. List ways to shrink it.
+
+<details>
+<summary>Show a solution</summary>
+
+Check what's big: the cook output's `.pak`/`.utoc` sizes, and the **Size Map** (right-click a map or folder > Size Map) for what's referenced. Common fixes: delete unused starter content and test assets (and anything only they reference), lower **Maximum Texture Size** on huge textures (4K on small props), use texture **LOD Bias** for a platform, compress audio (and stream long music), avoid cooking everything in the content folder (untick *Cook everything*), and for very large games split optional content into chunks or DLC pak files.
+</details>

@@ -1,0 +1,371 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Capstone 2: a multiplayer arena"
+sheet: s
+module: s6
+meta: two to four weeks · after Sheet 9 and 10-1 to 10-4 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "The second capstone is an online arena shooter for up to eight players: friends host and join from a menu, wait in a lobby, then play timed rounds where the first to the kill limit wins, with a countdown everyone sees and a scoreboard at the end of each round. You'll add the round loop on top of Sheet 9's code, then package it and test it with real people over the internet."
+video: bBK8A-mFH-s
+videoNote: "Pitchfork Academy builds a small multiplayer game from the basics of replication up. Their full third-person shooter video, also linked below, matches this capstone closely."
+more:
+  - FR81TqmZd-4
+buildsOn:
+  - multiplayer-combat
+  - replication
+next:
+  href: ""
+  label: "Back to the sheet index"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>A loop the server runs
+
+<Fig name="s6-arena" wide caption="The <b>GameMode</b> on the server moves the match through <b>Warmup</b>, <b>Playing</b> and <b>Round over</b>. The <b>GameState</b> replicates the current phase and the server time it ends, so each player's HUD counts down by itself without the server sending the clock every second." />
+
+| Piece | From | New here |
+|---|---|---|
+| Characters, rifle, health, respawn | 9-3 | nothing |
+| GameState with team scores and announcements | 9-2 | extended with phases and a timer |
+| Host, find, join, lobby, travel | 9-4 | nothing |
+| Kill limit, round timer, scoreboard, reset | | **this lesson** |
+| Packaging, testing with friends | 10-3 | dedicated test plan below |
+
+## <span class="sec-tag">Step 1</span>Phases in the GameState
+
+<Code file="RoundGameState.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "ArenaGameState.h"
+#include "RoundGameState.generated.h"
+
+UENUM(BlueprintType)
+enum class EArenaPhase : uint8
+{
+    Warmup,
+    Playing,
+    RoundOver
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPhaseChanged, EArenaPhase, NewPhase);
+
+UCLASS()
+class MYGAME_API ARoundGameState : public AArenaGameState
+{
+    GENERATED_BODY()
+
+public:
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+    UFUNCTION(BlueprintPure, Category = "Round") EArenaPhase GetPhase() const { return Phase; }
+    UFUNCTION(BlueprintPure, Category = "Round") FString GetLastWinner() const { return LastWinner; }
+
+    // Seconds until the phase ends, computed locally on each machine from the server's clock.
+    UFUNCTION(BlueprintPure, Category = "Round") float GetSecondsLeft() const;
+
+    // Server only (called by the GameMode).
+    void SetPhase(EArenaPhase NewPhase, float Seconds, const FString& Winner = FString());
+
+    UPROPERTY(BlueprintAssignable, Category = "Round") FOnPhaseChanged OnPhaseChanged;
+
+protected:
+    UPROPERTY(ReplicatedUsing = OnRep_Phase) EArenaPhase Phase = EArenaPhase::Warmup;
+    UPROPERTY(Replicated) double PhaseEndsAt = 0.0;   // server world time; 0 = no timer
+    UPROPERTY(Replicated) FString LastWinner;
+
+    UFUNCTION() void OnRep_Phase();
+};
+```
+</Code>
+
+<Code file="RoundGameState.cpp" on="Source/MyGame/Private">
+```cpp
+#include "RoundGameState.h"
+#include "Net/UnrealNetwork.h"
+
+void ARoundGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(ARoundGameState, Phase);
+    DOREPLIFETIME(ARoundGameState, PhaseEndsAt);
+    DOREPLIFETIME(ARoundGameState, LastWinner);
+}
+
+float ARoundGameState::GetSecondsLeft() const
+{
+    if (PhaseEndsAt <= 0.0)
+    {
+        return 0.f;
+    }
+    // GetServerWorldTimeSeconds is the server's clock, estimated on clients: the same number everywhere.
+    return float(FMath::Max(0.0, PhaseEndsAt - double(GetServerWorldTimeSeconds())));
+}
+
+void ARoundGameState::SetPhase(EArenaPhase NewPhase, float Seconds, const FString& Winner)
+{
+    if (!HasAuthority())
+    {
+        return;
+    }
+    // Set these before Phase: they replicate in the same update, so OnRep_Phase sees them.
+    PhaseEndsAt = Seconds > 0.f ? double(GetServerWorldTimeSeconds()) + Seconds : 0.0;
+    LastWinner = Winner;
+    Phase = NewPhase;
+    OnRep_Phase();
+}
+
+void ARoundGameState::OnRep_Phase()
+{
+    OnPhaseChanged.Broadcast(Phase);
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 2</span>The round loop in the GameMode
+
+`AArenaGameMode::PlayerKilled` from 9-3 is `virtual`, so the round mode adds the kill limit on top of the score and respawn it already does.
+
+<Code file="RoundGameMode.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "ArenaGameMode.h"
+#include "RoundGameState.h"
+#include "RoundGameMode.generated.h"
+
+UCLASS()
+class MYGAME_API ARoundGameMode : public AArenaGameMode
+{
+    GENERATED_BODY()
+
+public:
+    ARoundGameMode();
+    virtual void PostLogin(APlayerController* NewPlayer) override;
+    virtual void PlayerKilled(ANetShooter* Victim, AController* Killer) override;
+
+protected:
+    UPROPERTY(EditDefaultsOnly, Category = "Round") int32 MinPlayers = 2;
+    UPROPERTY(EditDefaultsOnly, Category = "Round") int32 KillLimit = 15;
+    UPROPERTY(EditDefaultsOnly, Category = "Round", meta = (Units = "s")) float WarmupSeconds = 15.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Round", meta = (Units = "s")) float RoundSeconds = 300.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Round", meta = (Units = "s")) float RoundOverSeconds = 8.f;
+
+private:
+    FTimerHandle PhaseTimer;
+
+    ARoundGameState* RoundState() const { return GetGameState<ARoundGameState>(); }
+    void StartWarmup();
+    void StartRound();
+    void EndRound();
+    void ResetPlayers();
+    APlayerState* BestPlayer() const;
+};
+```
+</Code>
+
+<Code file="RoundGameMode.cpp" on="Source/MyGame/Private">
+```cpp
+#include "RoundGameMode.h"
+#include "NetShooter.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerState.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
+
+ARoundGameMode::ARoundGameMode()
+{
+    GameStateClass = ARoundGameState::StaticClass();
+}
+
+void ARoundGameMode::PostLogin(APlayerController* NewPlayer)
+{
+    Super::PostLogin(NewPlayer);
+    // Enough players and nothing scheduled yet: start the warmup countdown.
+    if (RoundState()->GetPhase() == EArenaPhase::Warmup && GetNumPlayers() >= MinPlayers
+        && !GetWorldTimerManager().IsTimerActive(PhaseTimer))
+    {
+        StartWarmup();
+    }
+}
+
+void ARoundGameMode::StartWarmup()
+{
+    RoundState()->SetPhase(EArenaPhase::Warmup, WarmupSeconds);
+    GetWorldTimerManager().SetTimer(PhaseTimer, this, &ARoundGameMode::StartRound, WarmupSeconds, false);
+}
+
+void ARoundGameMode::StartRound()
+{
+    ResetPlayers();                                   // fresh scores, everyone back at a Player Start
+    RoundState()->SetPhase(EArenaPhase::Playing, RoundSeconds);
+    GetWorldTimerManager().SetTimer(PhaseTimer, this, &ARoundGameMode::EndRound, RoundSeconds, false);
+}
+
+void ARoundGameMode::PlayerKilled(ANetShooter* Victim, AController* Killer)
+{
+    Super::PlayerKilled(Victim, Killer);              // score (in Playing only, below) and respawn
+    if (RoundState()->GetPhase() != EArenaPhase::Playing)
+    {
+        // Warmup and round-over kills don't count: take the point back.
+        if (Killer && Killer->PlayerState && Killer != Victim->GetController())
+        {
+            Killer->PlayerState->SetScore(FMath::Max(0.f, Killer->PlayerState->GetScore() - 1.f));
+        }
+        return;
+    }
+    if (Killer && Killer->PlayerState && Killer->PlayerState->GetScore() >= KillLimit)
+    {
+        EndRound();
+    }
+}
+
+APlayerState* ARoundGameMode::BestPlayer() const
+{
+    APlayerState* Best = nullptr;
+    for (APlayerState* PS : RoundState()->PlayerArray)
+    {
+        if (PS && (!Best || PS->GetScore() > Best->GetScore()))
+        {
+            Best = PS;
+        }
+    }
+    return Best;
+}
+
+void ARoundGameMode::EndRound()
+{
+    if (RoundState()->GetPhase() != EArenaPhase::Playing)
+    {
+        return;                                       // the timer and the kill limit can both end it
+    }
+    const APlayerState* Winner = BestPlayer();
+    RoundState()->SetPhase(EArenaPhase::RoundOver, RoundOverSeconds,
+                           Winner ? Winner->GetPlayerName() : FString(TEXT("Nobody")));
+    GetWorldTimerManager().SetTimer(PhaseTimer, this, &ARoundGameMode::StartRound, RoundOverSeconds, false);
+}
+
+void ARoundGameMode::ResetPlayers()
+{
+    for (APlayerState* PS : RoundState()->PlayerArray)
+    {
+        if (PS)
+        {
+            PS->SetScore(0.f);
+        }
+    }
+    for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+    {
+        APlayerController* PC = It->Get();
+        if (!PC)
+        {
+            continue;
+        }
+        if (APawn* Old = PC->GetPawn())
+        {
+            PC->UnPossess();
+            Old->Destroy();
+        }
+        RestartPlayer(PC);
+    }
+}
+```
+</Code>
+
+<BP name="WBP_ArenaHUD" graph="Event Graph" rows={[
+  ['ev:Event Construct', 'fn:Get Game State → Cast To RoundGameState', 'fn:Bind Event to On Phase Changed'],
+  ['ev:On Phase Changed (Phase)', 'fn:Switch on EArenaPhase', 'fn:Warmup: "Starting in" · Playing: hide banner · RoundOver: show Last Winner + scoreboard'],
+  ['ev:Timer every 0.25 s', 'fn:Get Seconds Left', 'fn:Format "m:ss" → TimerText'],
+]} note="The timer text updates locally from <b>Get Seconds Left</b>; nothing is sent for it after the phase starts. The scoreboard lists the GameState's <b>Player Array</b> sorted by Score (each PlayerState's name and score already replicate)." />
+
+## <span class="sec-tag">Step 3</span>Join it all up
+
+<Steps title="From menu to rounds">
+
+1. Make `BP_RoundGameMode` from **RoundGameMode** with the same pawn and settings as `BP_ArenaGameMode` (9-3); its Game State Class is already `RoundGameState` (use a Blueprint child if you want).
+2. The Arena map's World Settings use `BP_RoundGameMode`. The lobby's `StartMatch` (9-4) travels there.
+3. Add `WBP_ArenaHUD` in the player controller's BeginPlay (local controllers only).
+4. Test in the editor first: 3 players, Play As Client, network emulation on. Check: the warmup counts down on every screen, the round starts with scores at 0, 15 kills ends it, the winner banner shows on every screen, and the next round starts.
+5. Package (10-3) with the session settings for Steam or EOS (9-4) and play with friends over the internet.
+
+</Steps>
+
+## <span class="sec-tag">Testing</span>A real online playtest
+
+| Check | How |
+|---|---|
+| Joining from different networks | Two friends at home, one on a phone hotspot |
+| Lag | Note ping on the scoreboard (`PlayerState->GetPingInMilliseconds()`); play a round with someone far away |
+| Late join | Someone joins mid-round: do they get the timer and scores? (They should: it's all replicated state.) |
+| Host leaves | Clients should return to the menu with a message (9-4, exercise 3) |
+| Cheating basics | Fire rate and range checked on the server (9-3) |
+| Performance | `stat unit` on the weakest PC in the group (10-1) |
+
+Write down every problem with the time and who saw it, then fix the ones that more than one person hit first.
+
+<Callout kind="unity" title="Coming from Unity?">
+This is the same shape as a Netcode for GameObjects match manager with NetworkVariables for phase and end time. Unreal hands you the pieces (GameMode only on the server, GameState everywhere, PlayerState per player, server-synced time) so the round loop is a page of code.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Countdown differs between players | Counting with local time | Use `GetServerWorldTimeSeconds` (as here) |
+| Round never starts | Fewer than MinPlayers, or PostLogin not reached after seamless travel | Lower MinPlayers to test; after seamless travel also start the warmup from `HandleSeamlessTravelPlayer` or `BeginPlay` |
+| HUD shows the wrong phase on join | Bound after the first OnRep | Read `GetPhase()` once when the HUD is created, then bind |
+| Players respawn in the same spot | Only one Player Start | Place 8+; override `ChoosePlayerStart` to pick the one farthest from enemies |
+| Scores don't reset | Changed on a client | Reset in the GameMode (server), as in `ResetPlayers` |
+| Two rounds end at once | Kill limit and timer both fire | The phase check at the top of `EndRound` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why replicate PhaseEndsAt instead of sending the seconds left every second?', o:['It\'s smaller','Each machine can compute the countdown itself from the shared server clock: one value sent per phase','Timers can\'t replicate','It\'s required'], a:1, w:'Send the end time once; compute locally.'},
+  {q:'Where does the round loop live?', o:['The HUD','The GameMode on the server','Each PlayerController','The PlayerState'], a:1, w:'Rules live in the GameMode.'},
+  {q:'A player joins mid-round. How do they get the scores and timer?', o:['A Multicast','Replicated state (GameState, PlayerStates) arrives when they join','They don\'t','A Client RPC each second'], a:1, w:'State replicates to late joiners.'},
+  {q:'Why the phase check at the top of EndRound?', o:['Style','The kill limit and the timer could both try to end the same round','Required by UHT','To save bandwidth'], a:1, w:'Guard against double calls.'},
+  {q:'Why is PlayerKilled virtual in AArenaGameMode?', o:['For speed','So the round mode can extend it (kill limit) and still reuse the score and respawn','Required for RPCs','It isn\'t'], a:1, w:'Override and call Super.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Teams
+
+Turn free-for-all into two teams of four: team colours, no friendly fire, team score to 30.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `UPROPERTY(Replicated) int32 Team` to a PlayerState subclass; assign it in `PostLogin` to the smaller team. Colour the character from the PlayerState's team (in `OnRep_PlayerState` on the pawn, set a material parameter, 8-2). In `UNetHealthComponent::HandleAnyDamage`, ignore damage when the instigator's PlayerState has the same team. Score with the team array already in `AArenaGameState` (9-2): `AddTeamScore(KillerTeam, 1, ...)`, and end the round when a team reaches 30.
+</details>
+
+### 2. Spawn away from enemies
+
+Players complain about spawning next to someone. Improve where they appear.
+
+<details>
+<summary>Show a solution</summary>
+
+Override `AGameModeBase::ChoosePlayerStart_Implementation(AController* Player)`: gather all `APlayerStart` actors, and for each, the distance to the nearest living enemy pawn; pick the start with the largest such distance (add a little randomness among the best few so it isn't predictable). Skip starts with a pawn standing on them. This runs on the server whenever `RestartPlayer` spawns someone.
+</details>
+
+### 3. Map voting
+
+At the end of each round, players vote for the next of three maps.
+
+<details>
+<summary>Show a solution</summary>
+
+In RoundOver, show three buttons. A click calls a **Server RPC** on the player's controller with the map index; the GameMode counts votes in a map from PlayerState to index (one vote each, the last one counts) and replicates the totals in the GameState for the HUD. When RoundOver ends, pick the winner (ties at random) and `ServerTravel` to it with seamless travel (9-4) instead of starting another round on the same map.
+</details>
+
+## <span class="sec-tag">Finished</span>What next
+
+You've gone from the editor's first window to two complete games, single player and online. Good next steps: enter a game jam with a small team, ship your action capstone on itch.io, read Epic's **Lyra** sample project (a full game built with the systems you now know: GAS, CommonUI, modular gameplay), and keep the habits: measure before optimising, test the rules, finish small things.

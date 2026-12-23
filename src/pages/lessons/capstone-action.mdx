@@ -1,0 +1,369 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Capstone 1: a third-person action game"
+sheet: s
+module: s5
+meta: two to four weeks · after Sheets 1–8 and 10-1 to 10-3 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Time to make one complete game from everything you've built: a short third-person action level that starts at a menu, has exploration, guards, a checkpoint and a boss, and ends in a victory scene. This lesson gives you the plan, the order to build it in, the scope rules that get games finished, the glue code for the boss arena, and a playtest routine. The game itself is yours."
+video: z96BRmR7zXQ
+videoNote: "Gorka Games builds a boss fight with behavior trees in Blueprints: a good reference for the boss's AI while you build your arena."
+buildsOn:
+  - save-games
+next:
+  href: lessons/capstone-arena/
+  label: "Next: capstone 2, a multiplayer arena"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>One level, start to finish
+
+<Fig name="s5-capstone" wide caption="The capstone is one path through one level: menu, a courtyard to explore, guards, a checkpoint, a boss arena and a victory scene. Under each stop is the lesson whose code it reuses. Nearly everything already exists; the new work is joining it up and making it feel good." />
+
+<Callout kind="core" title="The scope rule">
+Finished and small beats huge and half-done. Aim for **10–15 minutes of play**, one level, one enemy type plus one boss, one weapon or one melee set. Write down what's *out* (no crafting, no second level, no dialogue trees) before you start. Add only after the whole thing works end to end.
+</Callout>
+
+## <span class="sec-tag">The plan</span>Milestones
+
+| Week | Milestone | Done when |
+|---|---|---|
+| 1 | **Blockout + loop** | Grey-box level (2-6); hero moves, fights (4-2, 5-3); you can reach the boss room and the game ends on win or death |
+| 2 | **Enemies + systems** | Guards patrol, see and fight (6-2 to 6-6); pickups and inventory (4-7); checkpoint saves and loads (4-8) |
+| 3 | **Boss, UI, flow** | Boss arena (below); HUD, pause, settings (7-1, 7-2); main menu → level → victory → menu |
+| 4 | **Look, sound, ship** | Materials, lighting, effects, music (Sheet 8); profile and fix (10-1, 10-2); package (10-3); playtest and fix |
+
+Each week ends with something **playable from start to end**. If a week runs long, cut features, not the end-to-end loop.
+
+## <span class="sec-tag">Glue code</span>The boss arena
+
+Walking in closes the gates, the boss appears, a health bar shows, the music changes; when the boss dies, the gates open, the game saves, and the level moves on.
+
+<Code file="BossBarWidget.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Blueprint/UserWidget.h"
+#include "BossBarWidget.generated.h"
+
+class UProgressBar;
+class UTextBlock;
+class UHealthComponent;
+
+// Make WBP_BossBar from this: a ProgressBar named HealthBar and a TextBlock named BossName.
+UCLASS()
+class MYGAME_API UBossBarWidget : public UUserWidget
+{
+    GENERATED_BODY()
+
+public:
+    void ShowBoss(const FText& Name, UHealthComponent* Health);
+
+protected:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UProgressBar> HealthBar;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> BossName;
+
+private:
+    UFUNCTION()
+    void HandleHealthChanged(float NewHealth, float MaxHealth, float Delta);
+};
+```
+</Code>
+
+<Code file="BossBarWidget.cpp" on="Source/MyGame/Private">
+```cpp
+#include "BossBarWidget.h"
+#include "HealthComponent.h"
+#include "Components/ProgressBar.h"
+#include "Components/TextBlock.h"
+
+void UBossBarWidget::ShowBoss(const FText& Name, UHealthComponent* Health)
+{
+    BossName->SetText(Name);
+    HealthBar->SetPercent(Health->GetHealth() / Health->GetMaxHealth());
+    Health->OnHealthChanged.AddDynamic(this, &UBossBarWidget::HandleHealthChanged);
+}
+
+void UBossBarWidget::HandleHealthChanged(float NewHealth, float MaxHealth, float Delta)
+{
+    HealthBar->SetPercent(MaxHealth > 0.f ? NewHealth / MaxHealth : 0.f);
+}
+```
+</Code>
+
+<Code file="BossArena.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "BossArena.generated.h"
+
+class UBoxComponent;
+class UBossBarWidget;
+class USoundBase;
+class UAudioComponent;
+
+UCLASS()
+class MYGAME_API ABossArena : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ABossArena();
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UBoxComponent> Trigger;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USceneComponent> BossSpawn;
+
+    // Gate meshes or blocking actors: hidden and non-blocking until the fight starts.
+    UPROPERTY(EditInstanceOnly, Category = "Arena") TArray<TObjectPtr<AActor>> Gates;
+
+    UPROPERTY(EditAnywhere, Category = "Arena") TSubclassOf<APawn> BossClass;
+    UPROPERTY(EditAnywhere, Category = "Arena") FText BossDisplayName;
+    UPROPERTY(EditAnywhere, Category = "Arena") TSubclassOf<UBossBarWidget> BossBarClass;
+    UPROPERTY(EditAnywhere, Category = "Arena") TObjectPtr<USoundBase> BossMusic;
+
+    // After the boss dies: save to this slot, wait, then open the next level (empty = stay).
+    UPROPERTY(EditAnywhere, Category = "Arena") int32 CheckpointSlot = 0;
+    UPROPERTY(EditAnywhere, Category = "Arena", meta = (Units = "s")) float VictoryDelay = 4.f;
+    UPROPERTY(EditAnywhere, Category = "Arena") FName NextLevel;
+
+private:
+    bool bStarted = false;
+    bool bFinished = false;
+    UPROPERTY() TObjectPtr<APawn> Boss;
+    UPROPERTY() TObjectPtr<UBossBarWidget> Bar;
+    UPROPERTY() TObjectPtr<UAudioComponent> Music;
+    FTimerHandle VictoryTimer;
+
+    UFUNCTION()
+    void HandleOverlap(UPrimitiveComponent* OverlappedComp, AActor* Other, UPrimitiveComponent* OtherComp,
+                       int32 BodyIndex, bool bFromSweep, const FHitResult& Sweep);
+
+    UFUNCTION()
+    void HandleBossDied(AActor* DeadActor, AController* Killer);
+
+    void StartFight();
+    void SetGatesClosed(bool bClosed);
+    void GoToNextLevel();
+};
+```
+</Code>
+
+<Code file="BossArena.cpp" on="Source/MyGame/Private">
+```cpp
+#include "BossArena.h"
+#include "BossBarWidget.h"
+#include "HealthComponent.h"
+#include "SaveSubsystem.h"
+#include "Components/BoxComponent.h"
+#include "Components/AudioComponent.h"
+#include "GameFramework/Pawn.h"
+#include "Kismet/GameplayStatics.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
+
+ABossArena::ABossArena()
+{
+    Trigger = CreateDefaultSubobject<UBoxComponent>("Trigger");
+    Trigger->SetBoxExtent(FVector(800.f, 800.f, 300.f));
+    Trigger->SetCollisionProfileName(TEXT("Trigger"));
+    SetRootComponent(Trigger);
+    BossSpawn = CreateDefaultSubobject<USceneComponent>("BossSpawn");
+    BossSpawn->SetupAttachment(Trigger);
+}
+
+void ABossArena::BeginPlay()
+{
+    Super::BeginPlay();
+    SetGatesClosed(false);
+    Trigger->OnComponentBeginOverlap.AddDynamic(this, &ABossArena::HandleOverlap);
+}
+
+void ABossArena::HandleOverlap(UPrimitiveComponent* OverlappedComp, AActor* Other, UPrimitiveComponent* OtherComp,
+                               int32 BodyIndex, bool bFromSweep, const FHitResult& Sweep)
+{
+    const APawn* Pawn = Cast<APawn>(Other);
+    if (!bStarted && Pawn && Pawn->IsPlayerControlled())
+    {
+        StartFight();
+    }
+}
+
+void ABossArena::StartFight()
+{
+    bStarted = true;
+    SetGatesClosed(true);
+
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+    Boss = GetWorld()->SpawnActor<APawn>(BossClass, BossSpawn->GetComponentTransform(), Params);
+    if (!Boss)
+    {
+        UE_LOG(LogTemp, Error, TEXT("BossArena: no Boss Class set"));
+        return;
+    }
+    // The boss's AI starts by itself (Auto Possess AI: Placed in World or Spawned, from 6-1).
+
+    if (UHealthComponent* Health = Boss->FindComponentByClass<UHealthComponent>())
+    {
+        Health->OnDied.AddDynamic(this, &ABossArena::HandleBossDied);
+        if (BossBarClass)
+        {
+            Bar = CreateWidget<UBossBarWidget>(UGameplayStatics::GetPlayerController(this, 0), BossBarClass);
+            Bar->AddToViewport(5);
+            Bar->ShowBoss(BossDisplayName, Health);
+        }
+    }
+    if (BossMusic)
+    {
+        Music = UGameplayStatics::SpawnSound2D(this, BossMusic);
+    }
+}
+
+void ABossArena::HandleBossDied(AActor* DeadActor, AController* Killer)
+{
+    if (bFinished)
+    {
+        return;
+    }
+    bFinished = true;
+    SetGatesClosed(false);
+    if (Bar)
+    {
+        Bar->RemoveFromParent();
+    }
+    if (Music)
+    {
+        Music->FadeOut(3.f, 0.f);
+    }
+    if (USaveSubsystem* Saves = GetGameInstance()->GetSubsystem<USaveSubsystem>())
+    {
+        Saves->SaveToSlot(CheckpointSlot);       // the win is safe even if they quit now
+    }
+    if (!NextLevel.IsNone())
+    {
+        GetWorldTimerManager().SetTimer(VictoryTimer, this, &ABossArena::GoToNextLevel, VictoryDelay, false);
+    }
+}
+
+void ABossArena::SetGatesClosed(bool bClosed)
+{
+    for (AActor* Gate : Gates)
+    {
+        if (Gate)
+        {
+            Gate->SetActorHiddenInGame(!bClosed);
+            Gate->SetActorEnableCollision(bClosed);
+        }
+    }
+}
+
+void ABossArena::GoToNextLevel()
+{
+    UGameplayStatics::OpenLevel(this, NextLevel);
+}
+```
+</Code>
+
+<Steps title="Set up the arena">
+
+1. Build. Make `BP_Boss` from your melee enemy (6-6) or the hero: a bigger mesh, more health (Health component, 600), its own behavior tree with two or three attack patterns (montages from 5-3) and a phase change at half health.
+2. Make `WBP_BossBar` from **BossBarWidget**: a wide ProgressBar at the top of the screen named `HealthBar`, a TextBlock `BossName`.
+3. Place a **Boss Arena** actor covering the room; move **BossSpawn** to where the boss should appear. Add two gate meshes at the doors and pick them in **Gates**. Set Boss Class, name, bar class, music and **Next Level** (`Victory`, a map with the ending sequence from 8-6, or the main menu).
+4. Play from the checkpoint to the boss, die once, win once. Both must work before you polish anything.
+
+</Steps>
+
+<BP name="BP_Boss (phase 2)" graph="Event Graph" rows={[
+  ['ev:On Health Changed (Health component)', 'fn:Branch|Health < Max × 0.5 and not Enraged', 'fn:Set Enraged = true → Blackboard: Phase = 2', 'fn:Play Montage|Roar', 'fn:Set Max Walk Speed × 1.3'],
+]} note="A phase change makes a boss feel alive for very little code. The behavior tree reads <b>Phase</b> from the blackboard and picks a faster, more aggressive attack set." />
+
+## <span class="sec-tag">Feel</span>Polish that matters most
+
+| Polish | Where from | Why |
+|---|---|---|
+| Hit reactions, stagger | 5-3, 5-6 | Players must feel their hits land |
+| Hit stop (freeze 0.05 s on a hit) | `UGameplayStatics::SetGlobalTimeDilation` briefly, or custom time dilation on both actors | Weight |
+| Camera shake on heavy hits | Camera Shake Base asset, `ClientStartCameraShake` | Impact |
+| Sounds for every action | 8-7 | Silence reads as broken |
+| Readable enemy attacks (wind-up) | Montage timing | Fair difficulty |
+| Clear goal and path | Lighting toward the exit (8-3) | Players don't get lost |
+
+## <span class="sec-tag">Playtest</span>Watch, don't explain
+
+<Steps title="A playtest session">
+
+1. Give a packaged Development build (10-3) to someone who hasn't seen it. Say nothing beyond "play until you stop".
+2. Watch, take notes: where they got lost, died, got bored, smiled. Don't help.
+3. Afterwards ask three questions: What was the goal? What was most frustrating? What do you remember?
+4. Sort notes into **bugs**, **confusion** and **balance**. Fix bugs and confusion first.
+5. Repeat with a new player after the fixes. Three rounds of this improve a game more than any feature.
+
+</Steps>
+
+<Callout kind="unity" title="Coming from Unity?">
+Nothing new to translate here: the work is the same in any engine. The Unreal-specific advantage is that most of the framework (GameMode, save system, AI, UI stacks, Sequencer) is already in the engine, so your capstone time goes into the game rather than its plumbing.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Boss never moves | Its AI controller didn't possess it | Auto Possess AI: *Placed in World or Spawned* |
+| Gates never open | Boss has no Health component, or OnDied never fires | Check the component and the damage path |
+| Bar stays after reloading a checkpoint | Arena state not reset when the player dies | Reset the arena on player death (exercise 1) |
+| Fight starts twice | Trigger fires again on a new overlap | The `bStarted` flag (already here) |
+| "It's too hard" from every tester | Attacks too fast or unreadable | Longer wind-ups, fewer simultaneous enemies |
+| Scope keeps growing | No written out-of-scope list | Write it; add features only after an end-to-end build exists |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What should exist at the end of week one?', o:['Final art','A playable loop from start to end, even in grey boxes','The boss','The main menu art'], a:1, w:'End to end first, then fill in.'},
+  {q:'A week runs long. What do you cut?', o:['The ending','Features, keeping the start-to-end loop','Playtesting','Packaging'], a:1, w:'Never lose the complete loop.'},
+  {q:'Why does the arena save when the boss dies?', o:['To use the disk','So the win isn\'t lost if the player quits during the victory moment','Required by Unreal','To reset health'], a:1, w:'Saving at milestones protects progress.'},
+  {q:'During a playtest, the player is lost. What do you do?', o:['Tell them the way','Note it and fix the level later (lighting, signposting)','Stop the test','Nothing'], a:1, w:'Watching shows the real problems.'},
+  {q:'Why give the boss a wind-up before attacks?', o:['Animation rules','So players can read and react: hard but fair','To save memory','AI needs it'], a:1, w:'Readable attacks feel fair.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Reset the arena on death
+
+If the player dies during the fight and reloads the checkpoint, the arena must be ready again.
+
+<details>
+<summary>Show a solution</summary>
+
+Loading a checkpoint with `LoadFromSlot` (4-8) reopens the level, which rebuilds the arena from scratch, so the gates, flags and bar are fresh, provided the bar widget was removed (it belongs to the old world's player controller, so it goes with it). If you instead respawn in place without reloading, add a `ResetArena()`: destroy the boss if alive, remove the bar, fade the music, open the gates, `bStarted = false`, and call it from the player's death handler or the GameMode's restart.
+</details>
+
+### 2. A boss intro
+
+Play a short camera sequence when the fight starts, with the player unable to move.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a `ULevelSequence* Intro` property. In `StartFight`, create a player as in 8-6 (`ULevelSequencePlayer::CreateLevelSequencePlayer`), set the player controller to cinematic mode (`SetCinematicMode(true, ...)` hides the HUD and blocks input), play it, and spawn the boss and show the bar in the sequence's `OnFinished` instead of straight away. Let the player skip it with the skip action from 8-6.
+</details>
+
+### 3. Your out-of-scope list
+
+Write the list for your own capstone.
+
+<details>
+<summary>Show a solution</summary>
+
+A useful list is specific: "No second level. No crafting. No dialogue choices (signs and one NPC line only). No stealth. One weapon set. No controller rebinding beyond what 7-2 gave. No difficulty settings." Keep it next to the milestone table and re-read it whenever you get a new idea: put the idea on a "later" list instead of in the game.
+</details>

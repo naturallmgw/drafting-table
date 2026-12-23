@@ -1,0 +1,11 @@
+from svg import Fig
+f = Fig(900, 330)
+f.text(20, 28, 'A plugin is a folder of modules; tests run the same in the editor and on a build machine', size=15, weight=700, mono=False)
+f.box(30, 60, 330, 220, '', col='c', fill_op=.05); f.text(46, 84, 'Plugins/LevelChecks/', size=12.5, weight=700)
+f.lines(46, 112, ['LevelChecks.uplugin   (name, modules)', 'Source/LevelChecks/        (Runtime)', '   LevelCheckLibrary   find problems', 'Source/LevelChecksEditor/  (Editor)', '   menu entry, editor-only code', 'Content/   EUW_LevelChecker (widget)'], size=11.5, gap=24)
+f.box(420, 60, 200, 60, 'Automation tests', col='i', sub='Tools > Test Automation', size=12)
+f.box(420, 170, 200, 60, 'Command line', col='n', sub='UnrealEditor-Cmd -ExecCmds', size=12)
+f.box(680, 170, 190, 60, 'CI machine', col='ok', sub='runs on every push', size=12)
+f.arrow(360, 90, 418, 90); f.arrow(520, 122, 520, 168); f.arrow(620, 200, 678, 200)
+f.lines(420, 270, ['Runtime modules ship with the game; Editor modules never do.', 'A test is C++ that passes or fails, named like', 'MyGame.Inventory.Stacking.'], size=11.5, mono=False)
+f.save('s4-tools')

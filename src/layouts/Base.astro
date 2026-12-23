@@ -39,7 +39,7 @@ const ready = ALL.filter((m) => m.lesson && lessons[`../pages/lessons/${m.lesson
 
 <footer class="site"><div class="wrap">
   <p class="fbrand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V4l16 16z"/><path d="M8 16v-4l4 4z"/></svg></span> Drafting Table <span class="wt">(working title)</span></p>
-  <p>{ready} of the {ALL.length} lessons are written so far.{ready < ALL.length && ' The sheet index shows what each of the others will cover and what you\'ll build.'}</p>
+  <p>{ready < ALL.length ? `${ready} of the ${ALL.length} lessons are written so far. The sheet index shows what each of the others will cover and what you'll build.` : `All ${ALL.length} lessons are written, each with a figure, code, a quiz, exercises and a video.`}</p>
   <p>Plain C and C++ are taught properly on the companion site, <a href={SH_URL}>Stack &amp; Heap</a>. Coming from Unity? <a href={PM_URL}>Play Mode</a> is the Unity course. Videos are by the teachers credited under each one, on YouTube.</p>
   <p>Your progress is saved in this browser. <a href="/">Make a free NLM Learn account</a> to keep it on any device and see all your courses in one place. Unreal and Unreal Engine are trademarks of Epic Games, Inc.; this site is not made by or connected with Epic Games.</p>
 </div></footer>

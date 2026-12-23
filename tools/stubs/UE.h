@@ -23,6 +23,7 @@ using uint8 = uint8_t; using uint16 = uint16_t; using uint32 = uint32_t; using u
 using TCHAR = char; using ANSICHAR = char;
 #define TEXT(x) x
 #define MYGAME_API
+#define LEVELCHECKS_API
 #define FORCEINLINE inline
 #define UCLASS(...)
 #define USTRUCT(...)
@@ -48,6 +49,7 @@ using TCHAR = char; using ANSICHAR = char;
 #define PI UE_PI
 #define WITH_EDITOR 1
 #define WITH_EDITORONLY_DATA 1
+#define WITH_DEV_AUTOMATION_TESTS 1
 #define UE_BUILD_SHIPPING 0
 #define TRACE_CPUPROFILER_EVENT_SCOPE(x)
 #define SCOPE_CYCLE_COUNTER(x)
@@ -74,7 +76,7 @@ class UPhysicalMaterial; class AHUD; class APlayerState; class AGameStateBase; c
 template <typename T> class TArray;
 struct UFunction_Fwd; struct FKey_Fwd;
 // ---------- strings ----------
-class FString {
+class FString { public: friend FString operator/(const FString& A, const TCHAR* B); friend FString operator/(const FString& A, const FString& B); private:
 public:
     std::string S;
     FString() {}
@@ -422,7 +424,10 @@ extern FLogCategoryBase LogTemp;
 void UE_LogImpl(const FLogCategoryBase& Cat, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 #define UE_LOG(Cat, Verb, fmt, ...) UE_LogImpl(Cat, fmt, ##__VA_ARGS__)
 #define UE_CLOG(Cond, Cat, Verb, fmt, ...) ((Cond) ? UE_LogImpl(Cat, fmt, ##__VA_ARGS__) : (void)0)
-class UEngine { public: void AddOnScreenDebugMessage(uint64 Key, float Time, FColor Color, const FString& Msg, bool bNewerOnTop = true, const FVector2D& Scale = FVector2D(1, 1));
+namespace EWorldType { enum Type { None, Game, Editor, PIE, EditorPreview, GamePreview, Inactive }; }
+struct FURL { FURL(); explicit FURL(const TCHAR* S); FString Map; int32 Port = 7777; };
+enum class EGetWorldErrorMode { ReturnNull, LogAndReturnNull, Assert };
+class UEngine { public: UWorld* GetWorldFromContextObject(const UObject* O, EGetWorldErrorMode M) const; struct FWorldContext& CreateNewWorldContext(EWorldType::Type Type); void DestroyWorldContext(UWorld* W); void AddOnScreenDebugMessage(uint64 Key, float Time, FColor Color, const FString& Msg, bool bNewerOnTop = true, const FVector2D& Scale = FVector2D(1, 1));
     class UGameUserSettings* GetGameUserSettings(); };
 extern UEngine* GEngine;
 #define LINE_TERMINATOR "\n"
@@ -656,6 +661,9 @@ public:
     template <typename T> T* SpawnActor(UClass* C, const FVector& L, const FRotator& R, const FActorSpawnParameters& P = FActorSpawnParameters());
     template <typename T> T* SpawnActor(UClass* C, const FTransform& T_, const FActorSpawnParameters& P = FActorSpawnParameters());
     template <typename T> T* SpawnActor(const FVector& L, const FRotator& R, const FActorSpawnParameters& P = FActorSpawnParameters());
+    template <typename T> T* SpawnActor(const FActorSpawnParameters& P = FActorSpawnParameters());
+    static UWorld* CreateWorld(EWorldType::Type Type, bool bInformEngineOfWorld, FName Name = NAME_None, UPackage* Package = nullptr, bool bAddToRoot = true);
+    bool InitializeActorsForPlay(const FURL& URL, bool bResetTime = true); void BeginPlay(); void DestroyWorld(bool bInformEngineOfWorld, UWorld* NewWorld = nullptr);
     template <typename T> T* SpawnActorDeferred(UClass* C, const FTransform& T_, AActor* Owner = nullptr, APawn* Instigator = nullptr, ESpawnActorCollisionHandlingMethod M = ESpawnActorCollisionHandlingMethod::Undefined);
     AActor* SpawnActor(UClass* C, const FVector* L = nullptr, const FRotator* R = nullptr, const FActorSpawnParameters& P = FActorSpawnParameters());
     bool LineTraceSingleByChannel(FHitResult& Out, const FVector& a, const FVector& b, ECollisionChannel C, const FCollisionQueryParams& P = FCollisionQueryParams::DefaultQueryParam, const FCollisionResponseParams& R = FCollisionResponseParams()) const;
@@ -677,10 +685,10 @@ public:
     void ServerTravel(const FString& URL, bool bAbsolute = false, bool bShouldSkipGameNotify = false);
     class AWorldSettings* GetWorldSettings() const;
     ULevel* GetCurrentLevel() const;
-    struct FPlayerIt { APlayerController* operator*() const; FPlayerIt& operator++(); explicit operator bool() const; APlayerController* Get() const; };
+    struct FPlayerIt { APlayerController* operator*() const; FPlayerIt& operator++(); explicit operator bool() const; APlayerController* Get() const; const FPlayerIt* operator->() const { return this; } };
     FPlayerIt GetPlayerControllerIterator() const;
 };
-enum class EWorldType { None, Game, Editor, PIE, EditorPreview, GamePreview, Inactive };
+
 
 // ---------- actors and components ----------
 enum class EComponentMobility_Fwd;
@@ -705,7 +713,7 @@ public:
     AActor* GetOwner() const; template <typename T> T* GetOwner() const; virtual UWorld* GetWorld() const override;
     virtual void BeginPlay(); virtual void EndPlay(const EEndPlayReason::Type R); virtual void InitializeComponent(); virtual void UninitializeComponent(); virtual void OnRegister(); virtual void OnUnregister();
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction);
-    void SetComponentTickEnabled(bool b); bool IsComponentTickEnabled() const; void SetComponentTickInterval(float s);
+    ENetMode GetNetMode() const; void SetComponentTickEnabled(bool b); bool IsComponentTickEnabled() const; void SetComponentTickInterval(float s);
     virtual void Activate(bool bReset = false); virtual void Deactivate(); bool IsActive() const; void SetActive(bool b, bool bReset = false);
     void RegisterComponent(); void UnregisterComponent(); void DestroyComponent(bool bPromote = false);
     void SetIsReplicated(bool b); bool GetIsReplicated() const; bool IsNetSimulating() const; ENetRole GetOwnerRole() const; bool HasBegunPlay() const;
@@ -787,7 +795,7 @@ class UTextRenderComponent : public UPrimitiveComponent { public: void SetText(c
 class URotatingMovementComponent : public UActorComponent { public: FRotator RotationRate; };
 class USplineComponent : public USceneComponent { public: float GetSplineLength() const; FVector GetLocationAtDistanceAlongSpline(float D, int Space) const; FRotator GetRotationAtDistanceAlongSpline(float D, int Space) const; FTransform GetTransformAtDistanceAlongSpline(float D, int Space, bool bScale = false) const; int32 GetNumberOfSplinePoints() const; FVector GetLocationAtSplinePoint(int32 I, int Space) const; float GetDistanceAlongSplineAtSplinePoint(int32 I) const; void SetClosedLoop(bool b, bool bUpdate = true); bool IsClosedLoop() const; float FindInputKeyClosestToWorldLocation(const FVector& L) const; float GetDistanceAlongSplineAtSplineInputKey(float K) const; };
 namespace ESplineCoordinateSpace { enum Type { Local, World }; }
-class ULightComponent : public USceneComponent { public: void SetIntensity(float I); void SetLightColor(FLinearColor C, bool bSRGB = true); float Intensity = 1; };
+class ULightComponent : public USceneComponent { public: void SetIntensity(float I); void SetLightColor(FLinearColor C, bool bSRGB = true); float Intensity = 1; uint32 CastShadows : 1; };
 class UDirectionalLightComponent : public ULightComponent { public: void SetAtmosphereSunLight(bool b); };
 class USkyLightComponent : public ULightComponent { public: void RecaptureSky(); bool bRealTimeCapture = false; };
 class UPointLightComponent : public ULightComponent { public: void SetAttenuationRadius(float R); };
@@ -837,7 +845,7 @@ public:
     TArray<UActorComponent*> GetComponentsByTag(TSubclassOf<UActorComponent> C, FName Tag) const;
     void AddInstanceComponent(UActorComponent* C);
     virtual bool Destroy(bool bNetForce = false, bool bShouldModifyLevel = true); void SetLifeSpan(float S); float GetLifeSpan() const;
-    void SetActorHiddenInGame(bool b); bool IsHidden() const; void SetActorEnableCollision(bool b); bool GetActorEnableCollision() const; void SetActorTickEnabled(bool b); bool IsActorTickEnabled() const; void SetActorTickInterval(float S);
+    bool WasRecentlyRendered(float Tolerance = 0.2f) const; FString GetActorLabel(bool bCreateIfNone = true) const; void SetActorHiddenInGame(bool b); bool IsHidden() const; void SetActorEnableCollision(bool b); bool GetActorEnableCollision() const; void SetActorTickEnabled(bool b); bool IsActorTickEnabled() const; void SetActorTickInterval(float S);
     bool ActorHasTag(FName T) const; AActor* GetOwner() const; template <typename T> T* GetOwner() const; virtual void SetOwner(AActor* O); APawn* GetInstigator() const; template <typename T> T* GetInstigator() const; AController* GetInstigatorController() const; void SetInstigator(APawn* P);
     bool HasAuthority() const; ENetRole GetLocalRole() const; ENetRole GetRemoteRole() const; ENetMode GetNetMode() const; bool IsNetMode(ENetMode M) const; void SetReplicates(bool b); void SetReplicateMovement(bool b); bool GetIsReplicated() const; void ForceNetUpdate(); void SetNetDormancy(ENetDormancy D); void FlushNetDormancy(); bool IsLocallyControlled_Fwd() const; class UNetConnection* GetNetConnection() const;
     void AttachToActor(AActor* Parent, const FAttachmentTransformRules& R, FName Socket = NAME_None); void AttachToComponent(USceneComponent* Parent, const FAttachmentTransformRules& R, FName Socket = NAME_None); void DetachFromActor(const FDetachmentTransformRules& R); AActor* GetAttachParentActor() const; void GetAttachedActors(TArray<AActor*>& Out, bool bReset = true, bool bRecursive = false) const;
@@ -862,7 +870,7 @@ class ATriggerBox : public AActor {};
 class ATriggerVolume : public AActor {};
 class ATargetPoint : public AActor {};
 class APlayerStart : public AActor { public: FName PlayerStartTag; };
-class AWorldSettings : public AInfo { public: float TimeDilation = 1; };
+class AWorldSettings : public AInfo { public: float TimeDilation = 1; float KillZ = -1048575.f; };
 class ALevelScriptActor : public AActor {};
 class UGameInstance : public UObject { public: virtual void Init(); virtual void Shutdown(); virtual void OnStart(); template <typename T> T* GetSubsystem() const; virtual UWorld* GetWorld() const override; APlayerController* GetFirstLocalPlayerController(const UWorld* W = nullptr) const; class ULocalPlayer* GetFirstGamePlayer() const; TArray<ULocalPlayer*> GetLocalPlayers() const; };
 class ULocalPlayer : public UObject { public: template <typename T> T* GetSubsystem() const; template <typename T> static T* GetSubsystem(const ULocalPlayer* LP); APlayerController* GetPlayerController(const UWorld* W) const; APlayerController* PlayerController = nullptr; };
@@ -873,3 +881,5 @@ class UNetConnection : public UPlayer { public: FString LowLevelGetRemoteAddress
 class ALight : public AActor { public: ULightComponent* GetLightComponent() const; };
 class ADirectionalLight : public ALight { public: UDirectionalLightComponent* GetComponent() const; };
 class ASkyLight : public AActor { public: USkyLightComponent* GetLightComponent() const; };
+
+struct FWorldContext { void SetCurrentWorld(UWorld* W); UWorld* World() const; };
