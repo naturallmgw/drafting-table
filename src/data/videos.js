@@ -97,4 +97,8 @@ export const VIDEOS = {
   "8RNSkWLGROs": { title: "Unreal Engine 5: Mastering Automated Testing Tools for Games | QA and Gameplay Testing Guide", channel: "D3kryption", handle: '@D3kryption', length: '', checked: '2026-12-23' },
   z96BRmR7zXQ: { title: "How to Create a Boss Fight in Unreal Engine 5 - Behavior Trees AI Beginner Tutorial", channel: "Gorka Games", handle: '@GorkaGames', length: '', checked: '2026-12-23' },
   "bBK8A-mFH-s": { title: "Intro To The Basics Of Replication And How To Make A Multiplayer Game - Unreal Engine 5 Tutorial", channel: "Pitchfork Academy", handle: '@PitchforkAcademy', length: '', checked: '2026-12-23' },
+  E6iFls8kaVA: { title: "Tutorial: Vector math - Unreal Engine 4 + Unreal Engine 5", channel: "LeafBranchGames", handle: '@LeafBranchGames', length: '', checked: '2026-12-23' },
+  gS4STz2IzgE: { title: "How Do I Know If Something Is Facing Me in UE5? (Dot Product)", channel: "Mighty Knight's Forge", handle: '@MightyKnightsForge', length: '', checked: '2026-12-23' },
+  "Pz-t9i0tuQE": { title: "UE5 C++ 53 - How To Async Latent Action Blueprint Node With C++? - Unreal Tutorial CPP Function BP", channel: "Alex Quevillon [En]", handle: '@AlexQuevillonEn', length: '', checked: '2026-12-23' },
+  TpDj__0ewXA: { title: "UE4/UE5 How to using multi thread (with C++) (using NonAbandonableTask, AsyncTask)", channel: "LP D", handle: '@lpd5710', length: '', checked: '2026-12-23' },
 };

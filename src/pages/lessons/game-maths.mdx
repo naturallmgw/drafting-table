@@ -1,0 +1,337 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Game maths: vectors, rotations and transforms"
+sheet: c
+module: c9
+meta: about 3 hours · after 3-3 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Almost every gameplay question is a small piece of maths: is the enemy in front of me, is it to my left, how far away is it, which way should I turn, where will it be in half a second? You'll learn the handful of tools that answer them (vectors, the dot and cross products, rotators and quaternions, transforms and interpolation), collect them in a helper library, and build a turret that sees only in front of it, turns smoothly and leads moving targets."
+video: E6iFls8kaVA
+videoNote: "LeafBranchGames goes through vector maths in Unreal step by step, in Blueprints. The second video, from Mighty Knight's Forge, shows the dot product answering 'is it facing me?'."
+more:
+  - gS4STz2IzgE
+next:
+  href: lessons/async-threads/
+  label: "Next: async work and multithreading"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Questions and their maths
+
+<Fig name="c9-maths" wide caption="The <b>dot product</b> of the turret's forward direction and the direction to a target says how much the target is in front: 1 dead ahead, 0 beside, −1 behind. Compare it with the cosine of half the view angle to get a field of view. The <b>cross product</b>'s Z says which side the target is on." />
+
+| Question | Maths | In Unreal |
+|---|---|---|
+| How far? | Length of the difference | `FVector::Dist(A, B)`, or `DistSquared` to compare without a square root |
+| Which way to B? | Difference, normalised | `(B - A).GetSafeNormal()` |
+| Is it in front? Within my view? | Dot product of two unit vectors = cosine of the angle | `FVector::DotProduct(F, D)` or `F \| D` |
+| Left or right? | Cross product's up component | `FVector::CrossProduct(F, D).Z` or `(F ^ D).Z` |
+| What rotation looks at it? | Direction to rotator | `D.Rotation()` or `UKismetMathLibrary::FindLookAtRotation` |
+| Turn smoothly | Interpolation | `FMath::RInterpConstantTo`, `FMath::RInterpTo`, `FQuat::Slerp` |
+| A point in my local space | Transforms | `GetActorTransform().TransformPosition(Local)` / `InverseTransformPosition(World)` |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity is Y-up and left-handed; Unreal is **Z-up** and left-handed with **X forward, Y right**. Distances are in **centimetres**, not metres. `Vector3.Dot` ≈ `FVector::DotProduct`, `Quaternion.LookRotation` ≈ `Direction.Rotation()` (or `.ToOrientationQuat()`), `Mathf.MoveTowardsAngle` ≈ `FMath::RInterpConstantTo`, `transform.TransformPoint` ≈ `TransformPosition`.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Vectors in five minutes
+
+- A vector is three numbers, X, Y and Z. It can mean a **position** (where) or a **direction and amount** (how far, which way).
+- `B - A` is the vector **from A to B**. Its length is the distance.
+- **Normalising** keeps the direction and makes the length 1. Use `GetSafeNormal()`, which returns zero instead of dividing by zero when the vector is tiny.
+- Multiplying by a number scales: `Dir * 500` is 5 metres along `Dir`.
+- `Velocity * DeltaTime` is how far something moves this frame.
+
+## <span class="sec-tag">Step 2</span>Rotators, quaternions and transforms
+
+| Type | Holds | Good for | Watch out |
+|---|---|---|---|
+| `FRotator` | Pitch, Yaw, Roll in degrees | Reading and editing by hand, Blueprints, simple yaw-only turning | Gimbal lock near ±90° pitch; adding rotators isn't the same as combining rotations |
+| `FQuat` | A rotation as four numbers | Combining rotations (`A * B`), smooth blends (`Slerp`), no gimbal lock | Not human-readable |
+| `FTransform` | Location, rotation (as FQuat) and scale | Moving points between local and world space, sockets | Order matters when combining |
+
+Convert freely: `Rotator.Quaternion()`, `Quat.Rotator()`, `Rotator.Vector()` (the forward direction), `Direction.Rotation()`.
+
+## <span class="sec-tag">Step 3</span>A helper library
+
+<Code file="GameMathLibrary.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+#include "GameMathLibrary.generated.h"
+
+UCLASS()
+class MYGAME_API UGameMathLibrary : public UBlueprintFunctionLibrary
+{
+    GENERATED_BODY()
+
+public:
+    // Angle in degrees between two directions (0 to 180).
+    UFUNCTION(BlueprintPure, Category = "Game Maths")
+    static float AngleBetween(const FVector& A, const FVector& B);
+
+    // True if Target is within HalfAngleDegrees of the actor's forward direction (and within Range, 0 = any).
+    UFUNCTION(BlueprintPure, Category = "Game Maths")
+    static bool IsInViewCone(const AActor* Viewer, const FVector& Target, float HalfAngleDegrees, float Range = 0.f);
+
+    // +1 if Target is to the right of the viewer, -1 if to the left, 0 if straight ahead or behind.
+    UFUNCTION(BlueprintPure, Category = "Game Maths")
+    static int32 SideOf(const AActor* Viewer, const FVector& Target);
+
+    // Where to aim so a projectile of Speed meets a target moving at TargetVelocity. Falls back to the target itself.
+    UFUNCTION(BlueprintPure, Category = "Game Maths")
+    static FVector LeadTarget(const FVector& Shooter, const FVector& Target, const FVector& TargetVelocity, float Speed);
+
+    // A random direction inside a cone around Dir, for weapon spread.
+    UFUNCTION(BlueprintCallable, Category = "Game Maths")
+    static FVector RandomInCone(const FVector& Dir, float HalfAngleDegrees);
+
+    // Smoothstep easing between 0 and 1.
+    UFUNCTION(BlueprintPure, Category = "Game Maths")
+    static float EaseInOut(float Alpha);
+};
+```
+</Code>
+
+<Code file="GameMathLibrary.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GameMathLibrary.h"
+#include "GameFramework/Actor.h"
+
+float UGameMathLibrary::AngleBetween(const FVector& A, const FVector& B)
+{
+    const float Cos = FVector::DotProduct(A.GetSafeNormal(), B.GetSafeNormal());
+    // Clamp: rounding can push the dot product a hair past ±1, and Acos of 1.0000001 is NaN.
+    return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Cos, -1.f, 1.f)));
+}
+
+bool UGameMathLibrary::IsInViewCone(const AActor* Viewer, const FVector& Target, float HalfAngleDegrees, float Range)
+{
+    if (!Viewer)
+    {
+        return false;
+    }
+    const FVector ToTarget = Target - Viewer->GetActorLocation();
+    if (Range > 0.f && ToTarget.SizeSquared() > Range * Range)
+    {
+        return false;                       // squared lengths: no square root needed to compare
+    }
+    const float Dot = FVector::DotProduct(Viewer->GetActorForwardVector(), ToTarget.GetSafeNormal());
+    return Dot >= FMath::Cos(FMath::DegreesToRadians(HalfAngleDegrees));
+}
+
+int32 UGameMathLibrary::SideOf(const AActor* Viewer, const FVector& Target)
+{
+    if (!Viewer)
+    {
+        return 0;
+    }
+    const FVector ToTarget = Target - Viewer->GetActorLocation();
+    const double Z = FVector::CrossProduct(Viewer->GetActorForwardVector(), ToTarget).Z;
+    return Z > KINDA_SMALL_NUMBER ? 1 : Z < -KINDA_SMALL_NUMBER ? -1 : 0;
+}
+
+FVector UGameMathLibrary::LeadTarget(const FVector& Shooter, const FVector& Target, const FVector& TargetVelocity,
+                                     float Speed)
+{
+    if (Speed <= 0.f)
+    {
+        return Target;
+    }
+    // Guess the flight time, move the target by it, then refine once with the new distance.
+    FVector Aim = Target;
+    for (int32 i = 0; i < 2; ++i)
+    {
+        const float Time = FVector::Dist(Shooter, Aim) / Speed;
+        Aim = Target + TargetVelocity * Time;
+    }
+    return Aim;
+}
+
+FVector UGameMathLibrary::RandomInCone(const FVector& Dir, float HalfAngleDegrees)
+{
+    return FMath::VRandCone(Dir.GetSafeNormal(), FMath::DegreesToRadians(HalfAngleDegrees));
+}
+
+float UGameMathLibrary::EaseInOut(float Alpha)
+{
+    const float T = FMath::Clamp(Alpha, 0.f, 1.f);
+    return T * T * (3.f - 2.f * T);
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 4</span>The turret
+
+<Code file="TrackingTurret.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "TrackingTurret.generated.h"
+
+class UStaticMeshComponent;
+
+UCLASS()
+class MYGAME_API ATrackingTurret : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ATrackingTurret();
+    virtual void Tick(float DeltaSeconds) override;
+
+    UFUNCTION(BlueprintPure, Category = "Turret") bool HasTarget() const { return bHasTarget; }
+
+protected:
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USceneComponent> Base;     // faces the way the turret watches
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> Head;   // turns to aim
+
+    UPROPERTY(EditAnywhere, Category = "Turret", meta = (Units = "deg")) float HalfViewAngle = 60.f;
+    UPROPERTY(EditAnywhere, Category = "Turret", meta = (Units = "cm")) float Range = 3000.f;
+    UPROPERTY(EditAnywhere, Category = "Turret", meta = (Units = "deg/s")) float TurnSpeed = 90.f;
+    // Speed of the turret's projectiles, for leading moving targets. 0 = aim straight at them.
+    UPROPERTY(EditAnywhere, Category = "Turret", meta = (Units = "cm/s")) float ProjectileSpeed = 4000.f;
+    UPROPERTY(EditAnywhere, Category = "Turret") bool bDrawDebug = true;
+
+private:
+    bool bHasTarget = false;
+};
+```
+</Code>
+
+<Code file="TrackingTurret.cpp" on="Source/MyGame/Private">
+```cpp
+#include "TrackingTurret.h"
+#include "GameMathLibrary.h"
+#include "Components/StaticMeshComponent.h"
+#include "GameFramework/Pawn.h"
+#include "Kismet/GameplayStatics.h"
+#include "DrawDebugHelpers.h"
+
+ATrackingTurret::ATrackingTurret()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    Base = CreateDefaultSubobject<USceneComponent>("Base");
+    SetRootComponent(Base);
+    Head = CreateDefaultSubobject<UStaticMeshComponent>("Head");
+    Head->SetupAttachment(Base);
+}
+
+void ATrackingTurret::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+
+    const APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
+    const FVector HeadLoc = Head->GetComponentLocation();
+    bHasTarget = Player && UGameMathLibrary::IsInViewCone(this, Player->GetActorLocation(), HalfViewAngle, Range);
+
+    // With a target: aim where it will be. Without: return to facing forward.
+    FRotator Desired = GetActorRotation();
+    if (bHasTarget)
+    {
+        const FVector Aim = UGameMathLibrary::LeadTarget(HeadLoc, Player->GetActorLocation(), Player->GetVelocity(),
+                                                         ProjectileSpeed);
+        Desired = (Aim - HeadLoc).Rotation();
+    }
+    // Constant speed in degrees per second: the turret never snaps, whatever the frame rate.
+    Head->SetWorldRotation(FMath::RInterpConstantTo(Head->GetComponentRotation(), Desired, DeltaSeconds, TurnSpeed));
+
+    if (bDrawDebug)
+    {
+        DrawDebugCone(GetWorld(), GetActorLocation(), GetActorForwardVector(), Range,
+                      FMath::DegreesToRadians(HalfViewAngle), FMath::DegreesToRadians(20.f), 16,
+                      bHasTarget ? FColor::Red : FColor::Green);
+    }
+}
+```
+</Code>
+
+<Steps title="Try it">
+
+1. Build. Make `BP_TrackingTurret`: give **Head** a barrel-shaped mesh pointing along +X (Unreal's forward).
+2. Place it in a level, facing an open area. Play: the green debug cone shows its view.
+3. Walk into the cone: it turns red and the head follows you at 90°/s. Walk behind it: it gives up and turns back.
+4. Sprint across its view: watch the head aim **ahead** of you. Set **Projectile Speed** to 0 and it lags behind instead.
+5. Change **Half View Angle** to 20 and 170 to see the cone's maths in action.
+
+</Steps>
+
+<BP name="Same idea in Blueprints" graph="Event Graph" rows={[
+  ['ev:Event Tick', 'fn:Get Actor Forward Vector', 'fn:(Player Location − Actor Location) → Normalize', 'fn:Dot Product', 'fn:>= Cos (degrees)|60'],
+  ['ev:(if true)', 'fn:Find Look at Rotation|Head Location, Player Location', 'fn:RInterp To Constant|Interp Speed 90', 'fn:Set World Rotation (Head)'],
+]} note="Every node here has a C++ twin. The helper library functions are also BlueprintPure, so your Blueprints can call <b>Is In View Cone</b> and <b>Lead Target</b> directly." />
+
+## <span class="sec-tag">Interpolation</span>Moving smoothly
+
+| Function | Moves | Feel |
+|---|---|---|
+| `FMath::Lerp(A, B, Alpha)` | To a point between A and B | You control Alpha (0 to 1), e.g. from a Timeline |
+| `FMath::VInterpTo` / `RInterpTo` | A fraction of the remaining gap each frame | Fast then slowing (ease out) |
+| `FMath::VInterpConstantTo` / `RInterpConstantTo` | A fixed amount per second | Steady, mechanical (turrets, doors) |
+| `FQuat::Slerp(A, B, Alpha)` | Rotation along the shortest arc | Correct for any rotation, no flips |
+| `EaseInOut` (above) | Reshapes Alpha | Slow start and end |
+
+<Callout kind="warn" title="Frame rate independence">
+`RInterpTo` with a speed and `DeltaSeconds` is frame-rate independent; writing `Current = Lerp(Current, Target, 0.1)` in Tick is not: it moves faster at 120 fps than at 30. Always pass `DeltaSeconds` into the motion.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Field of view test always fails | One of the vectors isn't normalised | `GetSafeNormal()` both before the dot product |
+| Angle comes out NaN | Acos of a value just over 1 | Clamp the dot product to −1..1 |
+| Turret spins the long way round | Lerping raw yaw numbers across ±180 | Use `RInterpTo`/`Slerp`, which take the short way |
+| Rotation goes wild looking straight up | Gimbal lock with rotators | Use `FQuat` for that rotation |
+| Left and right are swapped | Thinking in Unity's or maths class's axes | Unreal: X forward, Y right, Z up |
+| Distances seem 100× off | Metres vs centimetres | Unreal units are centimetres |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'The dot product of two unit vectors is −1. What does that mean?', o:['They\'re the same direction','They point in opposite directions','They\'re at right angles','One is zero'], a:1, w:'−1 = 180° apart.'},
+  {q:'How do you test "within 45° either side of forward"?', o:['Dot ≥ 45','Dot ≥ cos(45°) ≈ 0.707, with both vectors normalised','Cross.Z ≥ 0.5','Distance ≤ 45'], a:1, w:'Compare against the cosine of the half angle.'},
+  {q:'In Unreal, Cross(Forward, ToTarget).Z is positive. Where is the target?', o:['Left','Right','Above','Behind'], a:1, w:'X forward, Y right, Z up.'},
+  {q:'Why compare DistSquared instead of Dist?', o:['More accurate','It skips a square root and gives the same comparison','Required by Unreal','It\'s in metres'], a:1, w:'Compare squared lengths with squared limits.'},
+  {q:'Which turns at a steady number of degrees per second?', o:['RInterpTo','RInterpConstantTo','Lerp with 0.1','Slerp with Alpha 1'], a:1, w:'Constant-rate interpolation.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Sneak up from behind
+
+Add a stealth bonus: damage to an enemy from behind (more than 120° from its forward) is doubled.
+
+<details>
+<summary>Show a solution</summary>
+
+In the enemy's damage handling (or in your weapon before applying damage): `const float Angle = UGameMathLibrary::AngleBetween(Enemy->GetActorForwardVector(), Attacker->GetActorLocation() - Enemy->GetActorLocation());` If `Angle > 120.f`, multiply the damage by 2. Use the attacker's position, not its facing: what matters is where the attack came from.
+</details>
+
+### 2. A compass marker
+
+Show an arrow at the edge of the HUD pointing to an objective, on the left or right side.
+
+<details>
+<summary>Show a solution</summary>
+
+Take the player's camera forward and the direction to the objective, both flattened to the ground (`Z = 0`, then normalise). The angle between them is `AngleBetween`, and the side is the sign of `CrossProduct(Forward, ToObjective).Z`. Signed angle = side × angle. Map −90..90 to the HUD's width for the marker's X (clamped at the edges), and hide or flip the arrow when the angle is over 90° (behind you).
+</details>
+
+### 3. Orbit a point
+
+Make a drone that circles a point at 500 cm, one lap every 4 seconds, always facing the centre.
+
+<details>
+<summary>Show a solution</summary>
+
+Keep an angle `Theta += DeltaSeconds * (360 / 4)`. Position: `Centre + FRotator(0, Theta, 0).Vector() * 500` (a yaw-only rotator turned into a direction, scaled to the radius). Facing: `(Centre - NewLocation).Rotation()`. Set both with `SetActorLocationAndRotation`. Because Theta grows with DeltaSeconds, the lap time stays 4 s at any frame rate.
+</details>

@@ -13,6 +13,8 @@
 #include <memory>
 #include <functional>
 #include <initializer_list>
+#include <limits>
+#include <type_traits>
 #include <algorithm>
 #include <type_traits>
 #include <utility>
@@ -328,8 +330,8 @@ struct FVector {
     FRotator Rotation() const; FRotator ToOrientationRotator() const; FQuat ToOrientationQuat() const;
     FVector RotateAngleAxis(double Deg, const FVector& Axis) const;
 
-    static double Dist(const FVector& a, const FVector& b); static double DistSquared(const FVector& a, const FVector& b);
-    static double Dist2D(const FVector& a, const FVector& b); static double DotProduct(const FVector& a, const FVector& b);
+    static double Dist(const FVector& a, const FVector& b); static double DistSquared(const FVector& a, const FVector& b); static double DistSquared2D(const FVector& a, const FVector& b); static double Dist2D(const FVector& a, const FVector& b);
+    static double DotProduct(const FVector& a, const FVector& b);
     static FVector CrossProduct(const FVector& a, const FVector& b); static FVector VectorPlaneProject(const FVector& v, const FVector& n);
     static FVector Reflect(const FVector& v, const FVector& n) { return v - n * (2 * (v | n)); }
     FString ToString() const;

@@ -435,3 +435,9 @@ using FConsoleCommandWithWorldAndArgsDelegate = TDelegate<void(const TArray<FStr
 struct FAutoConsoleCommandWithWorldAndArgs { FAutoConsoleCommandWithWorldAndArgs(const TCHAR* N, const TCHAR* Help, const FConsoleCommandWithWorldAndArgsDelegate& D, int Flags = 0); };
 #define TRACE_BOOKMARK(Fmt, ...) ((void)0)
 class UGeneralProjectSettings : public UObject { public: FString CompanyName; FString ProjectName; FString ProjectVersion; FString Homepage; FString Description; };
+
+// ---------- async (Sheet 3 addition) ----------
+class UBlueprintAsyncActionBase : public UObject { public: virtual void Activate(); virtual void SetReadyToDestroy(); void RegisterWithGameInstance(const UObject* WorldContextObject); };
+template <typename F> void ParallelFor(int32 Num, F&& Body) { for (int32 i = 0; i < Num; ++i) Body(i); }
+template <typename T> struct TNumericLimits { static constexpr T Max() { return std::numeric_limits<T>::max(); } static constexpr T Lowest() { return std::numeric_limits<T>::lowest(); } };
+template <typename T> std::remove_reference_t<T>&& MoveTemp(T&& V) { return static_cast<std::remove_reference_t<T>&&>(V); }

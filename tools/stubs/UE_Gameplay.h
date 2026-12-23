@@ -244,8 +244,8 @@ inline uint32 GetTypeHash(const FGuid&) { return 0; }
 struct FConfigCacheIni { bool GetInt(const TCHAR* S, const TCHAR* K, int32& V, const FString& F); bool GetFloat(const TCHAR* S, const TCHAR* K, float& V, const FString& F); void SetInt(const TCHAR* S, const TCHAR* K, int32 V, const FString& F); void Flush(bool bRemove, const FString& F = FString()); };
 extern FConfigCacheIni* GConfig; extern FString GGameUserSettingsIni; extern FString GGameIni;
 struct FAsyncTask_Fwd;
-enum class ENamedThreads { GameThread, AnyThread, AnyBackgroundThreadNormalTask };
-void AsyncTask(ENamedThreads T, TFunction<void()> F);
+namespace ENamedThreads { enum Type { GameThread, AnyThread, AnyBackgroundThreadNormalTask, AnyHiPriThreadNormalTask }; }
+template <typename F> void AsyncTask(ENamedThreads::Type Thread, F&& Function) { (void)Function; }
 template <typename T> class TFuture { public: T Get() const; bool IsReady() const; };
 enum class EAsyncExecution { TaskGraph, Thread, ThreadPool };
 template <typename F> auto Async(EAsyncExecution E, F f) -> TFuture<decltype(f())>;

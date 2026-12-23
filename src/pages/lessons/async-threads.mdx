@@ -1,0 +1,298 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Async work and multithreading"
+sheet: c
+module: c10
+meta: about 3 hours · after 3-9 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "A frame has about 16 milliseconds. Work that takes longer, like scoring thousands of spawn points or building a big procedural map, must not run on the game thread, or the game freezes. You'll learn which work can move to other threads and which can't, use AsyncTask and ParallelFor to spread it across the CPU's cores, bring the result back safely, and wrap it all in an async Blueprint node with an output pin that fires when the work is done."
+video: Pz-t9i0tuQE
+videoNote: "Alex Quevillon builds an async latent Blueprint node in C++, the same kind of node as in Step 3. The second video, from LP D, shows AsyncTask and background tasks in C++."
+more:
+  - TpDj__0ewXA
+next:
+  href: lessons/gameplay-framework/
+  label: "Next sheet: the gameplay framework"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Keep the game thread free
+
+<Fig name="c10-async" wide caption="The <b>game thread</b> keeps producing frames. The heavy job runs on <b>worker threads</b>, split in parts so several cores share it. When it's done, the result is handed back to the game thread with <b>AsyncTask(GameThread)</b>, because only the game thread may change actors." />
+
+<Callout kind="core" title="The rule">
+**Never touch actors, components or other UObjects from a worker thread.** Not to read them (they may be changing or garbage-collected), not to write them. Copy the plain data you need (positions, numbers, structs) on the game thread, work on the copy, and send plain data back.
+</Callout>
+
+| Tool | Use for |
+|---|---|
+| `AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask, Lambda)` | Run one job in the background |
+| `AsyncTask(ENamedThreads::GameThread, Lambda)` | Come back to the game thread with the result |
+| `ParallelFor(Count, Lambda)` | Split a loop across all cores; returns when every part is done |
+| `UE::Tasks::Launch` | The newer Tasks system: jobs with dependencies and results |
+| `FCriticalSection` + `FScopeLock` | Let only one thread at a time into a block |
+| `std::atomic<int32>` / `TAtomic` | Counters several threads add to safely |
+| Async loading (4-9, 3-8) | Loading assets without freezing: `RequestAsyncLoad` |
+| Async traces | `GetWorld()->AsyncLineTraceByChannel`: the engine runs the trace and calls you back |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity's C# Job System with Burst ≈ `ParallelFor` and the Tasks system; `Task.Run` ≈ `AsyncTask` on a background thread; "only the main thread may use the Unity API" is the same rule as "only the game thread may touch UObjects". Coroutines are not threads in either engine; Unreal's equivalents are timers and latent actions.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A job worth moving
+
+The level has hundreds of enemies, and we want the 5 spawn points (from a grid of thousands) farthest from any enemy. That's grid points × enemies distance checks: 40,000 × 300 = 12 million, too much for one frame. The work itself is pure maths on positions, so it can move off the game thread once the positions are copied.
+
+## <span class="sec-tag">Step 2</span>An async Blueprint node
+
+`UBlueprintAsyncActionBase` makes a Blueprint node with **output pins that fire later**, like *AI Move To* or *Delay*. Its static function creates the action; `Activate` starts it.
+
+<Code file="AsyncFindSafeSpots.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Kismet/BlueprintAsyncActionBase.h"
+#include "AsyncFindSafeSpots.generated.h"
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnSafeSpotsFound, const TArray<FVector>&, Spots);
+
+UCLASS()
+class MYGAME_API UAsyncFindSafeSpots : public UBlueprintAsyncActionBase
+{
+    GENERATED_BODY()
+
+public:
+    // Scores a square grid of points around Center (spacing in cm) and returns the Count points
+    // farthest from any enemy pawn. The scoring runs on worker threads; the pin fires on the game thread.
+    UFUNCTION(BlueprintCallable, Category = "Spawning",
+              meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject"))
+    static UAsyncFindSafeSpots* FindSafeSpots(UObject* WorldContextObject, FVector Center, float HalfSize = 10000.f,
+                                              float Spacing = 100.f, int32 Count = 5);
+
+    virtual void Activate() override;
+
+    UPROPERTY(BlueprintAssignable) FOnSafeSpotsFound Found;
+
+private:
+    TWeakObjectPtr<UWorld> World;
+    FVector Center = FVector::ZeroVector;
+    float HalfSize = 0.f;
+    float Spacing = 100.f;
+    int32 Count = 5;
+
+    // Plain data only: everything the worker threads need, copied on the game thread.
+    struct FJob
+    {
+        FVector Center;
+        float HalfSize = 0.f;
+        float Spacing = 100.f;
+        int32 Count = 5;
+        TArray<FVector> Enemies;
+    };
+    static TArray<FVector> Score(const FJob& Job);    // runs on worker threads
+};
+```
+</Code>
+
+<Code file="AsyncFindSafeSpots.cpp" on="Source/MyGame/Private">
+```cpp
+#include "AsyncFindSafeSpots.h"
+#include "Async/Async.h"
+#include "Async/ParallelFor.h"
+#include "EngineUtils.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/Pawn.h"
+
+UAsyncFindSafeSpots* UAsyncFindSafeSpots::FindSafeSpots(UObject* WorldContextObject, FVector InCenter, float InHalfSize,
+                                                        float InSpacing, int32 InCount)
+{
+    UAsyncFindSafeSpots* Action = NewObject<UAsyncFindSafeSpots>();
+    Action->World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::ReturnNull);
+    Action->Center = InCenter;
+    Action->HalfSize = FMath::Max(InHalfSize, 100.f);
+    Action->Spacing = FMath::Max(InSpacing, 10.f);
+    Action->Count = FMath::Max(InCount, 1);
+    Action->RegisterWithGameInstance(WorldContextObject);   // keeps the action alive until it finishes
+    return Action;
+}
+
+void UAsyncFindSafeSpots::Activate()
+{
+    UWorld* W = World.Get();
+    if (!W)
+    {
+        Found.Broadcast(TArray<FVector>());
+        SetReadyToDestroy();
+        return;
+    }
+
+    // 1. Game thread: copy the positions. After this, no UObject is touched until we come back.
+    FJob Job{Center, HalfSize, Spacing, Count, {}};
+    for (TActorIterator<APawn> It(W); It; ++It)
+    {
+        if (!It->IsPlayerControlled())
+        {
+            Job.Enemies.Add(It->GetActorLocation());
+        }
+    }
+
+    // 2. Background: the heavy part. A weak pointer, in case the action is gone when we return.
+    TWeakObjectPtr<UAsyncFindSafeSpots> WeakThis(this);
+    AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask, [WeakThis, Job = MoveTemp(Job)]()
+    {
+        TArray<FVector> Spots = Score(Job);
+
+        // 3. Back to the game thread to hand the result to Blueprints.
+        AsyncTask(ENamedThreads::GameThread, [WeakThis, Spots = MoveTemp(Spots)]()
+        {
+            if (UAsyncFindSafeSpots* Self = WeakThis.Get())
+            {
+                Self->Found.Broadcast(Spots);
+                Self->SetReadyToDestroy();
+            }
+        });
+    });
+}
+
+TArray<FVector> UAsyncFindSafeSpots::Score(const FJob& Job)
+{
+    const int32 PerSide = FMath::Max(1, FMath::FloorToInt(2.f * Job.HalfSize / Job.Spacing));
+    const FVector Corner = Job.Center - FVector(Job.HalfSize, Job.HalfSize, 0.f);
+
+    // Each row writes only its own slot: no two threads share data, so no lock is needed.
+    struct FBest { FVector Point; double DistSq = -1.0; };
+    TArray<FBest> BestPerRow;
+    BestPerRow.SetNum(PerSide);
+
+    ParallelFor(PerSide, [&](int32 Row)
+    {
+        FBest Best;
+        for (int32 Col = 0; Col < PerSide; ++Col)
+        {
+            const FVector P = Corner + FVector(Col * Job.Spacing, Row * Job.Spacing, 0.f);
+            double Nearest = TNumericLimits<double>::Max();
+            for (const FVector& E : Job.Enemies)
+            {
+                Nearest = FMath::Min(Nearest, FVector::DistSquared2D(P, E));
+            }
+            if (Nearest > Best.DistSq)
+            {
+                Best = {P, Nearest};
+            }
+        }
+        BestPerRow[Row] = Best;
+    });
+
+    // Back on this one worker thread: pick the overall best rows.
+    BestPerRow.Sort([](const FBest& A, const FBest& B) { return A.DistSq > B.DistSq; });
+    TArray<FVector> Result;
+    for (int32 i = 0; i < FMath::Min(Job.Count, BestPerRow.Num()); ++i)
+    {
+        Result.Add(BestPerRow[i].Point);
+    }
+    return Result;
+}
+```
+</Code>
+
+Keeping one best point per row is a simple way to spread the results out (they're never all in one corner) and to avoid sharing anything between threads. The game thread never waits: it gets on with frames while the workers score.
+
+## <span class="sec-tag">Step 3</span>Use it
+
+<BP name="BP_SpawnDirector" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Find Safe Spots|Center: actor location, Half Size 10000, Spacing 100, Count 5'],
+  ['ev:(pin) Found (Spots)', 'fn:For Each Loop|Spots', 'fn:Line Trace down to the floor', 'fn:Spawn Actor|BP_HealthPickup'],
+]} note="The node has an exec <b>Found</b> pin that fires when the workers finish, a few frames later. The trace to the floor happens back on the game thread, where traces and spawning are allowed." />
+
+<Steps title="Measure the difference">
+
+1. Build. Place 200 enemies (or spawn them in a loop) and a `BP_SpawnDirector` that calls **Find Safe Spots** when you press a key.
+2. Play with `stat unit` (10-1) on screen. Press the key: the frame time doesn't spike, and the pickups appear a moment later.
+3. For comparison, make a version that calls `Score` directly on the game thread (a plain BlueprintCallable). Press the key: a visible freeze, and `stat unit` shows a long Game time for that frame.
+4. Try `Spacing` 50 (four times the points): still no freeze, just a longer wait for the pin.
+
+</Steps>
+
+## <span class="sec-tag">Safety</span>Sharing data between threads
+
+If threads must share something, protect it:
+
+```cpp
+FCriticalSection ResultsLock;
+TArray<FVector> SharedResults;
+
+ParallelFor(Num, [&](int32 i)
+{
+    const FVector P = Compute(i);
+    FScopeLock Lock(&ResultsLock);      // one thread at a time past this line
+    SharedResults.Add(P);
+});
+```
+
+A lock is simple but makes threads wait for each other. Prefer what Step 2 does: give each piece of work its own output slot, then combine on one thread at the end.
+
+| Mistake | What happens |
+|---|---|
+| Reading an actor's location on a worker | Usually works, sometimes crashes or reads half-updated values: the worst kind of bug |
+| Calling `Destroy`, `SpawnActor`, `SetActorLocation` on a worker | Assertion failures or crashes |
+| Capturing `this` raw in a background lambda | The object may be gone when the lambda runs: capture a `TWeakObjectPtr` |
+| Two threads adding to one `TArray` without a lock | Corrupted array, random crashes |
+| `ParallelFor` with tiny bodies | Overhead beats the gain: use it for real work per item |
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Crash with "IsInGameThread()" in the call stack | A UObject used on a worker | Copy data first; return with `AsyncTask(GameThread)` |
+| Found pin never fires | Action destroyed early, or the world went away | `RegisterWithGameInstance`; check the world is valid |
+| Results are random each run | Threads writing to shared data | Own output slot per task, or a lock |
+| No speed-up from ParallelFor | Work is tiny or memory-bound | Bigger chunks per item; measure with Insights (10-1) |
+| Game still hitches | The copy step itself is slow, or loading happens on the game thread | Profile it; async-load assets |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which thread may spawn and move actors?', o:['Any thread','Only the game thread','Only worker threads','The render thread'], a:1, w:'UObjects belong to the game thread.'},
+  {q:'How does Step 2 send its result to Blueprints?', o:['Broadcast on the worker','AsyncTask to the game thread, then broadcast','A global variable','It doesn\'t'], a:1, w:'Return to the game thread first.'},
+  {q:'Why capture a TWeakObjectPtr in the background lambda?', o:['Faster','The action might be destroyed before the lambda runs; a weak pointer tells you','Required by AsyncTask','To make it thread safe'], a:1, w:'Weak pointers detect destroyed objects.'},
+  {q:'What does ParallelFor do?', o:['Runs a loop on another machine','Splits the iterations across worker threads and waits until all finish','Runs a loop later','Runs on the GPU'], a:1, w:'It parallelises the loop and returns when done.'},
+  {q:'Why give each row its own output slot?', o:['Less memory','No two threads write the same data, so no lock is needed','Required by TArray','Random order'], a:1, w:'Avoid sharing, avoid locks.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A progress bar
+
+Show how much of the scoring is done.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a `std::atomic<int32> RowsDone{0};` to the job (or the action, if the lambda can reach it safely through the weak pointer). Each `ParallelFor` row does `++RowsDone` at its end. On the game thread, a timer every 0.1 s reads `RowsDone.load()` and sets a progress bar to `RowsDone / PerSide`. Atomics let many threads add without a lock, and the game thread only reads.
+</details>
+
+### 2. Cancel it
+
+The player leaves the level while the job runs. What happens, and how would you stop early?
+
+<details>
+<summary>Show a solution</summary>
+
+The worker keeps scoring (it only has copied data, so nothing crashes); when it returns, the weak pointer is null or the action is ready to destroy, so nothing is broadcast. To stop early, share a `std::atomic<bool> bCancelled` (held in a `TSharedPtr` so both sides keep it alive); the action sets it in `SetReadyToDestroy` or when the world ends, and each row checks it at the start and returns at once.
+</details>
+
+### 3. The newer Tasks system
+
+Rewrite the background part with `UE::Tasks::Launch`.
+
+<details>
+<summary>Show a solution</summary>
+
+`UE::Tasks::TTask<TArray<FVector>> Task = UE::Tasks::Launch(UE_SOURCE_LOCATION, [Job]{ return Score(Job); });` gives a task with a result. Launch a second task that waits on it as a prerequisite, or simply finish the first lambda with the same `AsyncTask(ENamedThreads::GameThread, ...)` hand-back. Tasks shine when jobs depend on each other (load → process → build), since you can pass prerequisites instead of nesting callbacks.
+</details>
