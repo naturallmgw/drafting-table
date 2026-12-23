@@ -1,0 +1,500 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Montages, notifies and a melee combo"
+sheet: n
+module: n3
+meta: about 2½ hours · after lesson 5-2 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Locomotion runs all the time; attacks, reloads and emotes are one-off actions played on top. Unreal plays those with Animation Montages: clips split into named sections, played into a slot, with notifies that fire at exact frames. You'll build a three-hit melee combo: press attack inside a combo window to chain the next swing, and a damage window that sweeps the sword's blade so each enemy is hit once per swing."
+video: 1mNq_VJ4bfs
+videoNote: "Animation notifies and montages driven from C++: the core of this lesson's combo system. The lesson adds a combo window, a blade sweep and root motion."
+buildsOn:
+  - health-damage
+next:
+  href: lessons/control-rig-ik/
+  label: "Next: Control Rig and IK"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Sections, slots and windows
+
+<Fig name="n3-montage" wide caption="One montage holds three attack sections. Red bars are <b>damage windows</b> (a notify state turns the blade's hit sweep on and off). Green bars are <b>combo windows</b>: pressing attack inside one queues the next section. The montage plays into the <b>UpperBody</b> slot from lesson 5-2, so legs keep their locomotion." />
+
+| Term | Means |
+|---|---|
+| **Montage** | An asset wrapping one or more animations, cut into **sections**, played by code into a **slot** |
+| **Slot** | A named place in the AnimGraph where montages override the pose (`DefaultSlot`, `UpperBody`) |
+| **Notify** | Fires once at a frame: footstep sound, spawn effect, "attach weapon now" |
+| **Notify state** | Has a begin and an end: "blade is dangerous from here to here" |
+| **Root motion** | The animation moves the character (a lunge), instead of the movement component |
+
+<Callout kind="unity" title="Coming from Unity?">
+Montages fill the role of Animator **override layers plus triggers**, and notifies are Unity's **Animation Events**. The difference: notifies are objects (classes with properties), not a function name typed into the clip, so a renamed function can't silently break them.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Make the montage
+
+<Steps title="AM_SwordCombo">
+
+1. Right-click your first attack animation > **Create > Create AnimMontage**. Name it `AM_SwordCombo`.
+2. Drag the second and third attack animations onto the montage track after the first.
+3. In **Montage Sections**, rename `Default` to `Attack1`, then right-click the timeline where the second swing starts > **New Montage Section** > `Attack2`; same for `Attack3`.
+4. In the **Sections** panel, click **Clear** so sections don't link automatically: by default each section would flow into the next. We want each swing to end unless the player presses again.
+5. Set the montage's **Slot** to `DefaultGroup.UpperBody` if the character should keep walking while swinging, or `DefaultSlot` for a full-body attack.
+6. Under **Blend In** / **Blend Out**, 0.15 s and 0.25 s are good starting points.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>The combo component
+
+The logic lives in a component: it plays the montage, remembers whether the window is open, queues the next swing, and sweeps the blade while the damage window is on.
+
+<Code file="MeleeComboComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "MeleeComboComponent.generated.h"
+
+class UAnimMontage;
+class UDamageType;
+
+UCLASS(ClassGroup = (Combat), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UMeleeComboComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UMeleeComboComponent();
+
+    // Bound to the attack input.
+    UFUNCTION(BlueprintCallable, Category = "Combo")
+    void Attack();
+
+    // Called by notify states placed in the montage.
+    void SetComboWindow(bool bOpen);
+    void BeginHitWindow(float Damage);
+    void EndHitWindow();
+
+    UFUNCTION(BlueprintPure, Category = "Combo")
+    bool IsAttacking() const { return bAttacking; }
+
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+protected:
+    UPROPERTY(EditDefaultsOnly, Category = "Combo")
+    TObjectPtr<UAnimMontage> ComboMontage;
+
+    // Section names in order. The montage must have these.
+    UPROPERTY(EditDefaultsOnly, Category = "Combo")
+    TArray<FName> Sections = { "Attack1", "Attack2", "Attack3" };
+
+    // Sockets on the weapon mesh (or the hand) marking the blade's base and tip.
+    UPROPERTY(EditDefaultsOnly, Category = "Combo")
+    FName BladeBaseSocket = "BladeBase";
+
+    UPROPERTY(EditDefaultsOnly, Category = "Combo")
+    FName BladeTipSocket = "BladeTip";
+
+    UPROPERTY(EditDefaultsOnly, Category = "Combo")
+    float BladeRadius = 8.f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Combo")
+    TSubclassOf<UDamageType> DamageType;
+
+private:
+    void PlaySection(int32 Index);
+    void OnMontageEnded(UAnimMontage* Montage, bool bInterrupted);
+    void SweepBlade();
+    class USkeletalMeshComponent* GetMesh() const;
+    class UAnimInstance* GetAnimInstance() const;
+
+    bool bAttacking = false;
+    bool bComboWindowOpen = false;
+    bool bNextQueued = false;
+    int32 CurrentSection = INDEX_NONE;
+
+    bool bHitWindowOpen = false;
+    float WindowDamage = 0.f;
+    FVector LastBase = FVector::ZeroVector;
+    FVector LastTip = FVector::ZeroVector;
+
+    // Actors already hit by this swing, so one swing hits each enemy once.
+    UPROPERTY()
+    TSet<TObjectPtr<AActor>> HitThisSwing;
+};
+```
+</Code>
+
+<Code file="MeleeComboComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "MeleeComboComponent.h"
+#include "GameFramework/Character.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Kismet/GameplayStatics.h"
+#include "Engine/World.h"
+
+UMeleeComboComponent::UMeleeComboComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.bStartWithTickEnabled = false;   // only ticks during a hit window
+}
+
+USkeletalMeshComponent* UMeleeComboComponent::GetMesh() const
+{
+    const ACharacter* Character = Cast<ACharacter>(GetOwner());
+    return Character ? Character->GetMesh() : nullptr;
+}
+
+UAnimInstance* UMeleeComboComponent::GetAnimInstance() const
+{
+    USkeletalMeshComponent* Mesh = GetMesh();
+    return Mesh ? Mesh->GetAnimInstance() : nullptr;
+}
+
+void UMeleeComboComponent::Attack()
+{
+    if (!ComboMontage || Sections.Num() == 0)
+    {
+        return;
+    }
+    if (!bAttacking)
+    {
+        PlaySection(0);
+        return;
+    }
+    // Mid-swing: only counts inside the combo window, and only once.
+    if (bComboWindowOpen && CurrentSection + 1 < Sections.Num())
+    {
+        bNextQueued = true;
+    }
+}
+
+void UMeleeComboComponent::PlaySection(int32 Index)
+{
+    UAnimInstance* Anim = GetAnimInstance();
+    if (!Anim)
+    {
+        return;
+    }
+    if (!Anim->Montage_IsPlaying(ComboMontage))
+    {
+        Anim->Montage_Play(ComboMontage);
+        FOnMontageEnded EndDelegate = FOnMontageEnded::CreateUObject(this, &UMeleeComboComponent::OnMontageEnded);
+        Anim->Montage_SetEndDelegate(EndDelegate, ComboMontage);
+    }
+    Anim->Montage_JumpToSection(Sections[Index], ComboMontage);
+    CurrentSection = Index;
+    bAttacking = true;
+    bNextQueued = false;
+    bComboWindowOpen = false;
+}
+
+void UMeleeComboComponent::SetComboWindow(bool bOpen)
+{
+    // Closing the window is the moment to act on a queued press:
+    // the current swing has done its follow-through, so the next one starts here.
+    if (!bOpen && bNextQueued)
+    {
+        PlaySection(CurrentSection + 1);
+        return;
+    }
+    bComboWindowOpen = bOpen;
+}
+
+void UMeleeComboComponent::OnMontageEnded(UAnimMontage* Montage, bool bInterrupted)
+{
+    bAttacking = false;
+    bComboWindowOpen = false;
+    bNextQueued = false;
+    CurrentSection = INDEX_NONE;
+    EndHitWindow();
+}
+
+void UMeleeComboComponent::BeginHitWindow(float Damage)
+{
+    USkeletalMeshComponent* Mesh = GetMesh();
+    if (!Mesh)
+    {
+        return;
+    }
+    bHitWindowOpen = true;
+    WindowDamage = Damage;
+    HitThisSwing.Reset();
+    LastBase = Mesh->GetSocketLocation(BladeBaseSocket);
+    LastTip = Mesh->GetSocketLocation(BladeTipSocket);
+    SetComponentTickEnabled(true);
+}
+
+void UMeleeComboComponent::EndHitWindow()
+{
+    bHitWindowOpen = false;
+    SetComponentTickEnabled(false);
+}
+
+void UMeleeComboComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    if (bHitWindowOpen)
+    {
+        SweepBlade();
+    }
+}
+
+void UMeleeComboComponent::SweepBlade()
+{
+    USkeletalMeshComponent* Mesh = GetMesh();
+    if (!Mesh)
+    {
+        return;
+    }
+    const FVector Base = Mesh->GetSocketLocation(BladeBaseSocket);
+    const FVector Tip = Mesh->GetSocketLocation(BladeTipSocket);
+
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(MeleeSweep), false, GetOwner());
+    // Sweep a few points along the blade from last frame's position to this frame's,
+    // so a fast swing can't pass through an enemy between two frames.
+    constexpr int32 Samples = 4;
+    for (int32 i = 0; i <= Samples; ++i)
+    {
+        const float Alpha = static_cast<float>(i) / Samples;
+        const FVector From = FMath::Lerp(LastBase, LastTip, Alpha);
+        const FVector To = FMath::Lerp(Base, Tip, Alpha);
+
+        TArray<FHitResult> Hits;
+        GetWorld()->SweepMultiByChannel(Hits, From, To, FQuat::Identity, ECC_Pawn,
+            FCollisionShape::MakeSphere(BladeRadius), Params);
+
+        for (const FHitResult& Hit : Hits)
+        {
+            AActor* Victim = Hit.GetActor();
+            if (!Victim || HitThisSwing.Contains(Victim))
+            {
+                continue;
+            }
+            HitThisSwing.Add(Victim);
+            APawn* OwnerPawn = Cast<APawn>(GetOwner());
+            UGameplayStatics::ApplyDamage(Victim, WindowDamage,
+                OwnerPawn ? OwnerPawn->GetController() : nullptr, GetOwner(), DamageType);
+        }
+    }
+    LastBase = Base;
+    LastTip = Tip;
+}
+```
+</Code>
+
+The sweep is the interesting part. A sword tip can travel 50 cm in one frame. Checking only where the blade **is** would miss an enemy it passed through. Sweeping spheres from **last frame's** blade line to **this frame's** covers the whole arc. `HitThisSwing` stops the same enemy taking damage on every frame of the window.
+
+## <span class="sec-tag">Step 3</span>Notify states that call it
+
+<Code file="AnimNotifyState_MeleeWindows.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Animation/AnimNotifies/AnimNotifyState.h"
+#include "AnimNotifyState_MeleeWindows.generated.h"
+
+// Drag across the frames where pressing attack should chain the next swing.
+UCLASS(meta = (DisplayName = "Combo Window"))
+class MYGAME_API UAnimNotifyState_ComboWindow : public UAnimNotifyState
+{
+    GENERATED_BODY()
+
+public:
+    virtual void NotifyBegin(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, float TotalDuration, const FAnimNotifyEventReference& EventReference) override;
+    virtual void NotifyEnd(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, const FAnimNotifyEventReference& EventReference) override;
+};
+
+// Drag across the frames where the blade can hurt.
+UCLASS(meta = (DisplayName = "Hit Window"))
+class MYGAME_API UAnimNotifyState_HitWindow : public UAnimNotifyState
+{
+    GENERATED_BODY()
+
+public:
+    UPROPERTY(EditAnywhere, Category = "Damage")
+    float Damage = 20.f;
+
+    virtual void NotifyBegin(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, float TotalDuration, const FAnimNotifyEventReference& EventReference) override;
+    virtual void NotifyEnd(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, const FAnimNotifyEventReference& EventReference) override;
+};
+```
+</Code>
+
+<Code file="AnimNotifyState_MeleeWindows.cpp" on="Source/MyGame/Private">
+```cpp
+#include "AnimNotifyState_MeleeWindows.h"
+#include "MeleeComboComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+
+namespace
+{
+    // Notifies also fire in the editor's animation preview, where there's no combo component: return null and do nothing.
+    UMeleeComboComponent* FindCombo(USkeletalMeshComponent* Mesh)
+    {
+        AActor* Owner = Mesh ? Mesh->GetOwner() : nullptr;
+        return Owner ? Owner->FindComponentByClass<UMeleeComboComponent>() : nullptr;
+    }
+}
+
+void UAnimNotifyState_ComboWindow::NotifyBegin(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, float TotalDuration, const FAnimNotifyEventReference& EventReference)
+{
+    Super::NotifyBegin(MeshComp, Animation, TotalDuration, EventReference);
+    if (UMeleeComboComponent* Combo = FindCombo(MeshComp))
+    {
+        Combo->SetComboWindow(true);
+    }
+}
+
+void UAnimNotifyState_ComboWindow::NotifyEnd(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, const FAnimNotifyEventReference& EventReference)
+{
+    Super::NotifyEnd(MeshComp, Animation, EventReference);
+    if (UMeleeComboComponent* Combo = FindCombo(MeshComp))
+    {
+        Combo->SetComboWindow(false);
+    }
+}
+
+void UAnimNotifyState_HitWindow::NotifyBegin(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, float TotalDuration, const FAnimNotifyEventReference& EventReference)
+{
+    Super::NotifyBegin(MeshComp, Animation, TotalDuration, EventReference);
+    if (UMeleeComboComponent* Combo = FindCombo(MeshComp))
+    {
+        Combo->BeginHitWindow(Damage);
+    }
+}
+
+void UAnimNotifyState_HitWindow::NotifyEnd(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, const FAnimNotifyEventReference& EventReference)
+{
+    Super::NotifyEnd(MeshComp, Animation, EventReference);
+    if (UMeleeComboComponent* Combo = FindCombo(MeshComp))
+    {
+        Combo->EndHitWindow();
+    }
+}
+```
+</Code>
+
+<Steps title="Place the notifies">
+
+1. Build. Open `AM_SwordCombo`. In the **Notifies** track, right-click > **Add Notify State > Hit Window** and drag its ends across the frames where the blade moves fastest in `Attack1`. Set **Damage** 20. Repeat for each swing (25 and 40 for a heavy finisher).
+2. On a second notify track, add **Combo Window** states in `Attack1` and `Attack2`, from just after the hit to near the end of the follow-through.
+3. Add sockets `BladeBase` and `BladeTip` on `hand_r` (lesson 5-1), placed where the sword's blade starts and ends when held.
+4. Add a **Melee Combo** component to `BP_Hero`, set its montage, and bind your attack input action to **Attack**.
+
+</Steps>
+
+<BP name="BP_Hero" graph="Event Graph" rows={[
+  ['ev:IA_Attack (Started)', 'fn:Attack|Target: Melee Combo'],
+]} note="One input event. The montage's notifies decide when presses count and when the blade hurts; designers can retime both without touching code." />
+
+## <span class="sec-tag">Step 4</span>Root motion
+
+A lunge looks wrong if the feet slide forward while the capsule stays put. With **root motion**, the animation's root bone movement moves the character.
+
+<Steps title="Turn on root motion">
+
+1. Open each attack animation, tick **Enable Root Motion**. Its root bone should move forward over the lunge (check: the character walks away from the origin in the preview).
+2. In `ABP_Hero`'s **Class Defaults**, **Root Motion Mode**: **Root Motion from Montages Only** (the default). Montages move the capsule; locomotion still uses the movement component.
+3. Play. The capsule now steps forward with each swing and still collides with walls.
+
+</Steps>
+
+<Callout kind="warn" title="Root motion and the slot">
+Root motion comes from the montage as a whole. If it plays in an upper-body slot, the legs are still in locomotion but the capsule moves anyway, which looks odd. Play lunges in a **full-body** slot, or keep root motion only on attacks that stand still otherwise.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Montage doesn't play | No slot node in the AnimGraph for its slot | Add the **Slot** node for that slot group |
+| All three swings play from one press | Sections still linked | **Clear** the section links in the Sections panel |
+| Combo never chains | Window not placed, or input outside it | Widen the Combo Window notify; print when it opens |
+| Enemy takes damage every frame | No once-per-swing set | Track hit actors and reset them at window begin |
+| Hits missed on fast swings | Checking position only | Sweep from last frame's blade to this frame's |
+| Errors in the montage preview | Notify assumes the component exists | Null-check: previews have no gameplay owner |
+| Character slides during lunge | Root motion off | Enable root motion on the clip and the ABP |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does a notify state have that a notify doesn\'t?', o:['A sound','A begin and an end','A section','Root motion'], a:1, w:'Notify states span frames: begin, tick, end.'},
+  {q:'Why clear section links in the combo montage?', o:['Sections can\'t link','So each swing ends unless the player presses again in time','To save memory','For root motion'], a:1, w:'Linked sections would auto-play the whole combo.'},
+  {q:'Why sweep from last frame\'s blade to this frame\'s?', o:['It\'s cheaper','A fast blade can pass through an enemy between frames','Unreal requires it','To draw debug lines'], a:1, w:'Sweeping covers the arc travelled since the last frame.'},
+  {q:'Where must a montage\'s slot appear for it to play?', o:['In the level','As a Slot node in the AnimGraph','In the Game Mode','In the skeleton'], a:1, w:'The Slot node is where montage poses are mixed in.'},
+  {q:'Your notify crashes when you scrub the montage in the editor. Why?', o:['Notifies can\'t run in editor','The preview mesh has no owner with your component, and the code didn\'t check','Wrong slot','Root motion'], a:1, w:'Preview actors lack gameplay components: always null-check.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Input buffering
+
+Players often press attack slightly before the combo window opens and feel the game ignored them. Accept presses made up to 0.2 s before the window.
+
+<details>
+<summary>Show a solution</summary>
+
+Remember when the last press happened:
+
+```cpp
+void UMeleeComboComponent::Attack()
+{
+    LastPressTime = GetWorld()->GetTimeSeconds();
+    // ... existing logic
+}
+
+void UMeleeComboComponent::SetComboWindow(bool bOpen)
+{
+    if (bOpen && GetWorld()->GetTimeSeconds() - LastPressTime <= BufferTime && CurrentSection + 1 < Sections.Num())
+    {
+        bNextQueued = true;     // pressed just before the window: count it
+    }
+    // ... existing logic
+}
+```
+
+`BufferTime` is an `EditDefaultsOnly` float, 0.2 by default. Most action games buffer input like this; it makes controls feel responsive without changing the animation timing.
+</details>
+
+### 2. Hit reactions
+
+When the blade hits an enemy, the enemy should flinch with a short montage and the attacker's animation should freeze for 0.05 s ("hit stop").
+
+<details>
+<summary>Show a solution</summary>
+
+**Flinch**: in the enemy, handle damage (lesson 4-4's `OnDamaged`) and play a `AM_HitReact` montage with sections `Front`, `Back`, `Left`, `Right`, chosen from the angle between the enemy's forward vector and the direction to the attacker. Lesson 5-6 replaces this with a physics stagger.
+
+**Hit stop**: in `SweepBlade`, after a hit, pause both montages briefly:
+
+```cpp
+GetAnimInstance()->Montage_SetPlayRate(ComboMontage, 0.f);
+FTimerHandle Handle;
+GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this, [this]()
+{
+    if (UAnimInstance* Anim = GetAnimInstance()) { Anim->Montage_SetPlayRate(ComboMontage, 1.f); }
+}), 0.05f, false);
+```
+
+Some games also use **Custom Time Dilation** on both actors for the same effect.
+</details>
+
+### 3. Equip with a notify
+
+Lesson 5-1's holster exercise moved the weapon instantly. Make it happen at the right frame of a "draw weapon" montage.
+
+<details>
+<summary>Show a solution</summary>
+
+Make a single-frame notify class, `UAnimNotify_SwapSocket`, with `FName From` and `FName To` properties. Override `Notify(MeshComp, Animation, EventReference)`, find the `UEquipmentComponent` on the owner (null-check for previews), and call `MoveToSocket(From, To)`. In `AM_DrawRifle`, place the notify on the frame where the hand closes on the grip. Now the timing lives in the animation: an animator can retime it without asking a programmer.
+</details>

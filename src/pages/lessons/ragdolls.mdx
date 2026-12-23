@@ -1,0 +1,339 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Physics assets, ragdolls and hit reactions"
+sheet: n
+module: n6
+meta: about 2 hours · after lessons 4-4 and 5-1 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "When an enemy dies it should fall like a body, not play the same death animation every time; when it's shot it should flinch where it was hit. Both come from the physics asset: one rigid body per bone. You'll tune a physics asset, switch a character to full ragdoll on death while keeping its momentum, and use physical animation so a hit pushes the struck part of the body and springs back, all from one C++ component."
+video: S3TjXz-4z6I
+videoNote: "Ragdolls and physical animation on an Unreal character. This lesson wraps both in a reusable C++ component and connects it to the health system from lesson 4-4."
+buildsOn:
+  - health-damage
+next:
+  href: lessons/navigation/
+  label: "Next sheet: navigation and moving AI"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Animated, physical, ragdoll
+
+<Fig name="n6-ragdoll" wide caption="A skeletal mesh's bodies can be driven by animation (weight 0), by springs chasing the animated pose (<b>physical animation</b>, for hit reactions), or by physics alone (<b>ragdoll</b>, weight 1). The <b>physics blend weight</b> mixes the simulated pose with the animated one." />
+
+| Term | Means |
+|---|---|
+| **Physics asset** | One simple body (capsule, box, sphere) per important bone, plus **constraints** between them |
+| **Constraint** | A joint with limits: how far the elbow can bend, how far the head can twist |
+| **Simulate physics** (per body) | That body is moved by physics, not animation |
+| **Physics blend weight** | 0 = show the animated pose, 1 = show the simulated pose |
+| **Physical animation** | Motors pull simulated bodies towards the animated pose: floppy but still "trying" to animate |
+| **Profile** | A named set of physical animation strengths stored in the physics asset |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity's **Ragdoll Wizard** makes rigidbodies and character joints per bone; the physics asset is the same thing, edited in a dedicated editor. Physical animation is like Unity's active ragdolls built from joint drives, but ships ready to use.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Tune the physics asset
+
+<Steps title="PA_Mannequin">
+
+1. Open the character's physics asset (lesson 5-1). Press **Simulate** to drop it. Watch for limbs folding through the body or spinning: those need fixing.
+2. Select a body and check its shape covers the limb without poking far out. Use capsules for limbs, a box or capsules for the torso, a sphere for the head.
+3. Select a **constraint** (the joints between bodies). Under **Angular Limits**, set swing and twist so they match a human: knees only bend one way (**Swing 1** limited, **Swing 2** locked), the neck twists about 45°.
+4. In the **Profiles** panel, add a **Physical Animation** profile named `HitReact`. Select the bodies from `spine_01` up, and add physical animation data: **Orientation Strength** about 1000, **Angular Velocity Strength** 100, **Position Strength** 0 (local only). Add stronger values on the spine than on the arms so the torso holds together.
+5. On the skeletal mesh's **Collision**, check the mesh uses a profile that collides with the world but not with its own capsule; the default **CharacterMesh** profile works. For death we'll switch to the **Ragdoll** profile.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>The component
+
+One component owns both behaviours: a stagger when the owner takes point damage, and a ragdoll when the health component reports death.
+
+<Code file="RagdollComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "RagdollComponent.generated.h"
+
+class UPhysicalAnimationComponent;
+class USkeletalMeshComponent;
+class UDamageType;
+
+UCLASS(ClassGroup = (Physics), meta = (BlueprintSpawnableComponent))
+class MYGAME_API URagdollComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    URagdollComponent();
+
+    UFUNCTION(BlueprintCallable, Category = "Ragdoll")
+    void StartRagdoll();
+
+    UFUNCTION(BlueprintPure, Category = "Ragdoll")
+    bool IsRagdoll() const { return bRagdoll; }
+
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+protected:
+    virtual void BeginPlay() override;
+
+    // Bodies from this bone up react to hits; legs keep the character standing.
+    UPROPERTY(EditDefaultsOnly, Category = "Hit React") FName StaggerRootBone = "spine_01";
+    UPROPERTY(EditDefaultsOnly, Category = "Hit React") FName ProfileName = "HitReact";
+    // Impulse in cm/s of velocity change per point of damage.
+    UPROPERTY(EditDefaultsOnly, Category = "Hit React") float ImpulsePerDamage = 12.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Hit React") float RecoverTime = 0.35f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Ragdoll") float DeathImpulseScale = 2.f;
+    // Remove the body after this many seconds; 0 = keep it.
+    UPROPERTY(EditDefaultsOnly, Category = "Ragdoll") float CorpseLifetime = 15.f;
+
+private:
+    UFUNCTION()
+    void HandlePointDamage(AActor* DamagedActor, float Damage, AController* InstigatedBy, FVector HitLocation,
+        UPrimitiveComponent* HitComponent, FName BoneName, FVector ShotFromDirection,
+        const UDamageType* DamageType, AActor* DamageCauser);
+
+    UFUNCTION()
+    void HandleDied(AActor* DeadActor, AController* Killer);
+
+    USkeletalMeshComponent* GetMesh() const;
+
+    UPROPERTY()
+    TObjectPtr<UPhysicalAnimationComponent> PhysicalAnimation;
+
+    bool bRagdoll = false;
+    float StaggerBlend = 0.f;
+
+    // The most recent hit, used to push the body when it dies.
+    FName LastHitBone;
+    FVector LastHitImpulse = FVector::ZeroVector;
+};
+```
+</Code>
+
+<Code file="RagdollComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "RagdollComponent.h"
+#include "HealthComponent.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "PhysicsEngine/PhysicalAnimationComponent.h"
+
+URagdollComponent::URagdollComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.bStartWithTickEnabled = false;   // ticks only while recovering from a hit
+}
+
+USkeletalMeshComponent* URagdollComponent::GetMesh() const
+{
+    const ACharacter* Character = Cast<ACharacter>(GetOwner());
+    return Character ? Character->GetMesh() : nullptr;
+}
+
+void URagdollComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    AActor* Owner = GetOwner();
+
+    PhysicalAnimation = NewObject<UPhysicalAnimationComponent>(Owner);
+    PhysicalAnimation->RegisterComponent();
+    PhysicalAnimation->SetSkeletalMeshComponent(GetMesh());
+
+    // Point damage carries the bone and direction; the hitscan rifle sends it (lesson 4-5).
+    Owner->OnTakePointDamage.AddDynamic(this, &URagdollComponent::HandlePointDamage);
+    if (UHealthComponent* Health = Owner->FindComponentByClass<UHealthComponent>())
+    {
+        Health->OnDied.AddDynamic(this, &URagdollComponent::HandleDied);
+    }
+}
+
+void URagdollComponent::HandlePointDamage(AActor* DamagedActor, float Damage, AController* InstigatedBy, FVector HitLocation,
+    UPrimitiveComponent* HitComponent, FName BoneName, FVector ShotFromDirection,
+    const UDamageType* DamageType, AActor* DamageCauser)
+{
+    USkeletalMeshComponent* Mesh = GetMesh();
+    if (!Mesh)
+    {
+        return;
+    }
+    // Point damage arrives before the health component subtracts health,
+    // so remember the hit: if this one kills, the ragdoll uses it.
+    LastHitBone = BoneName.IsNone() ? StaggerRootBone : BoneName;
+    LastHitImpulse = ShotFromDirection.GetSafeNormal() * Damage * ImpulsePerDamage;
+
+    if (bRagdoll)
+    {
+        // Already dead: shooting the body still moves it.
+        Mesh->AddImpulse(LastHitImpulse, LastHitBone, true);
+        return;
+    }
+
+    // Stagger: simulate the upper body with springs pulling it back to the animation.
+    PhysicalAnimation->ApplyPhysicalAnimationProfileBelow(StaggerRootBone, ProfileName, true, false);
+    Mesh->SetAllBodiesBelowSimulatePhysics(StaggerRootBone, true, false);
+    StaggerBlend = 1.f;
+    Mesh->SetAllBodiesBelowPhysicsBlendWeight(StaggerRootBone, StaggerBlend, false, false);
+    Mesh->AddImpulse(LastHitImpulse, LastHitBone, true);
+    SetComponentTickEnabled(true);
+}
+
+void URagdollComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    USkeletalMeshComponent* Mesh = GetMesh();
+    if (bRagdoll || !Mesh)
+    {
+        SetComponentTickEnabled(false);
+        return;
+    }
+    // Fade from the simulated pose back to the animated one.
+    StaggerBlend = FMath::Max(0.f, StaggerBlend - DeltaTime / RecoverTime);
+    Mesh->SetAllBodiesBelowPhysicsBlendWeight(StaggerRootBone, StaggerBlend, false, false);
+    if (StaggerBlend <= 0.f)
+    {
+        Mesh->SetAllBodiesBelowSimulatePhysics(StaggerRootBone, false, false);
+        SetComponentTickEnabled(false);
+    }
+}
+
+void URagdollComponent::HandleDied(AActor* DeadActor, AController* Killer)
+{
+    StartRagdoll();
+}
+
+void URagdollComponent::StartRagdoll()
+{
+    ACharacter* Character = Cast<ACharacter>(GetOwner());
+    USkeletalMeshComponent* Mesh = GetMesh();
+    if (bRagdoll || !Character || !Mesh)
+    {
+        return;
+    }
+    bRagdoll = true;
+    const FVector Velocity = Character->GetVelocity();
+
+    // The capsule stops blocking, the movement component stops moving.
+    Character->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Character->GetCharacterMovement()->DisableMovement();
+
+    // Whole body to physics, keeping the speed it had, plus the killing blow.
+    Mesh->SetCollisionProfileName("Ragdoll");
+    Mesh->SetAllBodiesSimulatePhysics(true);
+    Mesh->SetAllBodiesPhysicsBlendWeight(1.f);
+    Mesh->SetAllPhysicsLinearVelocity(Velocity);
+    if (!LastHitBone.IsNone())
+    {
+        Mesh->AddImpulse(LastHitImpulse * DeathImpulseScale, LastHitBone, true);
+    }
+
+    if (CorpseLifetime > 0.f)
+    {
+        Character->SetLifeSpan(CorpseLifetime);
+    }
+}
+```
+</Code>
+
+Why each step is there:
+
+- **Capsule off**: otherwise the invisible capsule stays standing and the ragdoll collides with it.
+- **Movement off**: otherwise the movement component keeps trying to walk a body that isn't there.
+- **Keep velocity**: an enemy shot mid-sprint should tumble forward, not drop on the spot.
+- **`bVelChange = true`** on impulses: the push changes velocity directly, so heavy and light bodies react alike, which is easier to tune.
+
+<Steps title="Use it">
+
+1. Build. Add **Ragdoll** and **Health** components to your enemy Blueprint.
+2. Shoot it with lesson 4-5's rifle (it sends point damage with the bone name). The torso jerks back where hit and recovers.
+3. Kill it: it drops as a ragdoll, in the direction it was hit, and disappears after 15 seconds.
+4. If the arms flail wildly in the stagger, lower the impulse or raise the profile's strengths; if nothing visible happens, raise the impulse.
+
+</Steps>
+
+<BP name="BP_Enemy" graph="Event Graph" rows={[
+  ['ev:On Died (Health)', 'fn:Start Ragdoll|Target: Ragdoll', 'fn:Detach From Controller Pending Destroy'],
+]} note="The component binds to death itself; this shows the equivalent Blueprint. Detaching the AI controller stops its behaviour tree from acting on a corpse (Sheet 6)." />
+
+<Callout kind="warn" title="Ragdolls cost">
+Each simulating body is a rigid body in the physics scene. Ten ragdolls of 20 bodies is 200 bodies. Use **CorpseLifetime**, put bodies to sleep (they do automatically when still), and in big fights, swap to a death animation for far-away characters.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Ragdolls in multiplayer (a preview)
+
+Physics isn't deterministic: two machines simulating the same ragdoll get different results. For corpses that's fine, since nobody plays on top of them. Simulate locally on each machine, triggered by the replicated "died" event. Sheet 9 covers replication; the rule is: **don't replicate ragdoll bones**, replicate the death and the impulse.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Body explodes or jitters on death | Overlapping bodies, or the capsule still colliding | Fix overlapping shapes; disable capsule collision |
+| Ragdoll falls through the floor | Mesh collision profile ignores the world | Use the **Ragdoll** profile |
+| Limbs bend impossibly | Constraint limits too loose | Tighten swing and twist limits |
+| Stagger does nothing | No profile with that name, or strengths 0 | Create `HitReact` in the physics asset |
+| Upper body stays floppy | Blend weight never returns to 0 | Check the component ticks during recovery |
+| No reaction to melee hits | Melee sends plain damage, not point damage | Send `ApplyPointDamage` with the hit (exercise 1) |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What is a physics asset?', o:['A material','Simple collision bodies on a skeleton\'s bones, joined by constraints','A blend space','A level'], a:1, w:'It\'s what physics uses to simulate and collide a skeletal mesh.'},
+  {q:'Physics blend weight 0.5 shows…', o:['Only animation','Half animated pose, half simulated pose','Only physics','Nothing'], a:1, w:'It mixes the two poses.'},
+  {q:'Why disable the capsule when ragdolling?', o:['To save memory','The capsule would block the ragdoll and stand in place','Required by Unreal','For networking'], a:1, w:'The capsule no longer represents the body.'},
+  {q:'Point damage arrives before the health component subtracts health. Why does that matter here?', o:['It doesn\'t','The hit can be remembered and used to push the body if this hit kills','Damage is doubled','It stops the ragdoll'], a:1, w:'The death handler uses the stored last hit.'},
+  {q:'In multiplayer, what should you replicate for ragdolls?', o:['Every bone every frame','The death event and the impulse; simulate locally','Nothing at all','The physics asset'], a:1, w:'Ragdolls are cosmetic; simulate them on each machine.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Melee hits with bones
+
+Lesson 5-3's sword sends plain damage, so it doesn't stagger anyone. Make it send point damage with the bone.
+
+<details>
+<summary>Show a solution</summary>
+
+In `UMeleeComboComponent::SweepBlade`, replace `ApplyDamage` with:
+
+```cpp
+const FVector SwingDirection = (Tip - LastTip).GetSafeNormal();
+UGameplayStatics::ApplyPointDamage(Victim, WindowDamage, SwingDirection, Hit,
+    OwnerPawn ? OwnerPawn->GetController() : nullptr, GetOwner(), DamageType);
+```
+
+The swing direction (where the tip is moving) is the push direction, and `Hit.BoneName` gives the bone. For the sweep to report bones, the trace must hit the **mesh's physics bodies**: set the mesh to block the trace channel you sweep, or sweep the `Weapon` channel from lesson 4-5 and have meshes block it.
+</details>
+
+### 2. Get up
+
+Instead of dying, a big hit (over 50 damage) knocks the enemy down for two seconds, then it gets up.
+
+<details>
+<summary>Show a solution</summary>
+
+1. Ragdoll as on death, but don't disable the capsule permanently and don't set a lifespan.
+2. After two seconds (timer), find which way the body lies: if the pelvis bone's up axis points up, it's face-up. Move the capsule to the pelvis location (raised by half its height).
+3. Snapshot the ragdoll pose: in the Animation Blueprint, a **Pose Snapshot** node fed by `Mesh->SnapshotPose` (or **Save Pose Snapshot** in Blueprint), named `Ragdoll`.
+4. Turn off simulation, set blend weight 0, and play `AM_GetUp_FaceUp` or `AM_GetUp_FaceDown`. Blend from the snapshot into the montage over 0.25 s.
+5. Re-enable the capsule and movement when the montage ends.
+</details>
+
+### 3. Directional flinch on the legs
+
+The legs never react because the stagger starts at `spine_01`. Make leg hits cause a short stumble without losing balance.
+
+<details>
+<summary>Show a solution</summary>
+
+Simulating the legs makes the character fall over, because nothing holds them on the ground. Instead, play an animation: an additive "stumble" montage per leg, chosen by `BoneName` (`thigh_l`, `calf_l`… → left), on top of locomotion. Optionally slow the character briefly (`MaxWalkSpeed` down to 40% for half a second). Physical animation is best for the upper body; animation is better wherever balance matters.
+</details>

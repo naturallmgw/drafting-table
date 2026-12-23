@@ -1,0 +1,260 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Animation Blueprints, blend spaces and state machines"
+sheet: n
+module: n2
+meta: about 2½ hours · after lesson 5-1 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "An Animation Blueprint decides, every frame, what pose a character's skeleton is in. You'll build one from nothing: a blend space that mixes idle, walk, jog and run by speed and direction, a state machine for jumping, falling and landing, an upper-body layer so the arms can do something different from the legs, and a C++ anim instance that feeds it the character's state the fast, thread-safe way."
+video: WUXvq6At6pE
+videoNote: "Animation Blueprints and blend spaces from scratch, driving a character's walk and run. This lesson goes further with jump and land states, layering and a C++ base class."
+next:
+  href: lessons/montages/
+  label: "Next: montages, notifies and root motion"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>States, blends and the data that drives them
+
+<Fig name="n2-statemachine" wide caption="The <b>state machine</b> moves between Idle/Move, Jump start, Falling and Land when its transition rules become true. The Idle/Move state plays a <b>blend space</b> that mixes clips by speed. The graph only reads variables; a separate update step copies them from the character." />
+
+An Animation Blueprint (ABP) has two graphs:
+
+| Graph | Runs | Does |
+|---|---|---|
+| **Event Graph** / **update functions** | Each frame, before the pose is built | Reads the character: speed, direction, falling, crouching. Stores them in variables |
+| **AnimGraph** | Each frame, often on worker threads | Builds the pose from those variables: state machines, blend spaces, layers, IK |
+
+Keeping the two apart is what lets Unreal animate many characters in parallel: the AnimGraph never touches the game world.
+
+<Callout kind="unity" title="Coming from Unity?">
+The AnimGraph plus state machine is Unity's **Animator Controller**; blend spaces are **Blend Trees**; variables are **Parameters**. The big difference: in Unity you push parameters from a script (`animator.SetFloat`); in Unreal the ABP pulls them itself in its update.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A blend space
+
+<Steps title="BS_Locomotion">
+
+1. Right-click > **Animation > Blend Space** (2D), pick `SK_Mannequin`. Name it `BS_Locomotion`.
+2. **Horizontal axis**: name `Direction`, range −180 to 180. **Vertical axis**: `Speed`, 0 to 650.
+3. Drag clips onto the grid: idle at speed 0 across the bottom; walk forward at (0, 200), walk left at (−90, 200), right at (90, 200), backward at (±180, 200); jog clips at speed 450; run at 650.
+4. Hold <kbd>Ctrl</kbd> and move the mouse over the grid to preview blends. **Smoothing Time** around 0.2 on each axis avoids snapping when input changes.
+
+</Steps>
+
+A 1D blend space (speed only) is enough for a character that always faces where it runs (lesson 4-2's default). Use 2D with direction for a strafing character (lesson 4-2's aim mode).
+
+## <span class="sec-tag">Step 2</span>An anim instance in C++
+
+The C++ base class holds the variables and fills them. The Animation Blueprint derives from it and only does graphs.
+
+<Code file="HeroAnimInstance.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Animation/AnimInstance.h"
+#include "HeroAnimInstance.generated.h"
+
+class ACharacter;
+class UCharacterMovementComponent;
+
+UCLASS()
+class MYGAME_API UHeroAnimInstance : public UAnimInstance
+{
+    GENERATED_BODY()
+
+protected:
+    virtual void NativeInitializeAnimation() override;
+    // Game thread: copy what we need from the character. Keep it tiny.
+    virtual void NativeUpdateAnimation(float DeltaSeconds) override;
+    // Worker thread: work out everything else from the copies. No touching actors here.
+    virtual void NativeThreadSafeUpdateAnimation(float DeltaSeconds) override;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Locomotion") float Speed = 0.f;
+    UPROPERTY(BlueprintReadOnly, Category = "Locomotion") float Direction = 0.f;
+    UPROPERTY(BlueprintReadOnly, Category = "Locomotion") bool bShouldMove = false;
+    UPROPERTY(BlueprintReadOnly, Category = "Locomotion") bool bIsFalling = false;
+    UPROPERTY(BlueprintReadOnly, Category = "Locomotion") bool bIsCrouched = false;
+    UPROPERTY(BlueprintReadOnly, Category = "Locomotion") float VerticalSpeed = 0.f;
+    // Aim offset: where the camera looks relative to the body.
+    UPROPERTY(BlueprintReadOnly, Category = "Aim") float AimPitch = 0.f;
+    UPROPERTY(BlueprintReadOnly, Category = "Aim") float AimYaw = 0.f;
+
+    // Below this speed (cm/s) we count as standing still.
+    UPROPERTY(EditDefaultsOnly, Category = "Locomotion") float MoveThreshold = 3.f;
+
+private:
+    UPROPERTY() TObjectPtr<ACharacter> Character;
+    UPROPERTY() TObjectPtr<UCharacterMovementComponent> Movement;
+
+    // Copied on the game thread, read on the worker thread.
+    FVector Velocity = FVector::ZeroVector;
+    FVector Acceleration = FVector::ZeroVector;
+    FRotator ActorRotation = FRotator::ZeroRotator;
+    FRotator AimRotation = FRotator::ZeroRotator;
+};
+```
+</Code>
+
+<Code file="HeroAnimInstance.cpp" on="Source/MyGame/Private">
+```cpp
+#include "HeroAnimInstance.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "KismetAnimationLibrary.h"
+
+void UHeroAnimInstance::NativeInitializeAnimation()
+{
+    Super::NativeInitializeAnimation();
+    Character = Cast<ACharacter>(TryGetPawnOwner());
+    Movement = Character ? Character->GetCharacterMovement() : nullptr;
+}
+
+void UHeroAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
+{
+    Super::NativeUpdateAnimation(DeltaSeconds);
+    if (!Character || !Movement)
+    {
+        return;
+    }
+    Velocity = Movement->Velocity;
+    Acceleration = Movement->GetCurrentAcceleration();
+    ActorRotation = Character->GetActorRotation();
+    AimRotation = Character->GetBaseAimRotation();
+    bIsFalling = Movement->IsFalling();
+    bIsCrouched = Movement->IsCrouching();
+}
+
+void UHeroAnimInstance::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
+{
+    Super::NativeThreadSafeUpdateAnimation(DeltaSeconds);
+
+    Speed = Velocity.Size2D();
+    VerticalSpeed = Velocity.Z;
+    // Move only when there's speed AND the player is still pushing: stops a "walking in place" flicker.
+    bShouldMove = Speed > MoveThreshold && !Acceleration.IsNearlyZero();
+    Direction = UKismetAnimationLibrary::CalculateDirection(Velocity, ActorRotation);
+
+    const FRotator Delta = (AimRotation - ActorRotation).GetNormalized();
+    AimPitch = Delta.Pitch;
+    AimYaw = Delta.Yaw;
+}
+```
+</Code>
+
+The split matters for performance. `NativeUpdateAnimation` runs on the **game thread** and should only copy. `NativeThreadSafeUpdateAnimation` runs on a **worker thread** in parallel with other characters, so it does the maths, and must not call functions on actors. With twenty characters on screen, this is the difference between a smooth frame and a slow one.
+
+Add `"AnimGraphRuntime"` to `Build.cs` for `UKismetAnimationLibrary`.
+
+## <span class="sec-tag">Step 3</span>The Animation Blueprint
+
+<Steps title="ABP_Hero">
+
+1. Build with the editor closed. Right-click > **Animation > Animation Blueprint**, skeleton `SK_Mannequin`, **Parent Class** `HeroAnimInstance`. Name it `ABP_Hero`.
+2. In the **AnimGraph**, right-click > **State Machines > Add New State Machine**, name it `Locomotion`, and wire it into **Output Pose**.
+3. Double-click it. Add states **Idle/Move**, **Jump Start**, **Falling** and **Land** (right-click > Add State).
+4. In **Idle/Move**: drag in `BS_Locomotion`, connect **Speed** and **Direction** (the inherited variables appear under **My Blueprint > Variables**, with "Show Inherited Variables" ticked).
+5. In **Jump Start**: play `MM_Jump_Start` (any jump start clip), **Loop** off. **Falling**: `MM_Fall_Loop`, looping. **Land**: `MM_Land`, looping off.
+6. Drag from one state's edge to another to make transitions, then double-click the round icon on each to set its rule:
+
+</Steps>
+
+| Transition | Rule | Blend |
+|---|---|---|
+| Idle/Move → Jump Start | `bIsFalling AND VerticalSpeed > 0` | 0.1 s |
+| Idle/Move → Falling | `bIsFalling` (walked off a ledge) | 0.2 s |
+| Jump Start → Falling | **Automatic Rule Based on Sequence Player in State** | 0.1 s |
+| Falling → Land | `NOT bIsFalling` | 0.05 s |
+| Land → Idle/Move | Automatic (land clip finished), or `bShouldMove` to cut it short | 0.2 s |
+
+<BP name="ABP_Hero" graph="Transition: Falling → Land" rows={[
+  ['var:Is Falling', 'pure:NOT Boolean', 'fn:Result|Can Enter Transition'],
+]} note="Transition rules are tiny graphs returning a bool. Reading a cached variable keeps them thread-safe." />
+
+7. Open `BP_Hero` (lesson 4-2), select its **Mesh**, set **Anim Class** to `ABP_Hero`, and play. The character walks, runs, jumps, falls and lands.
+
+<Callout kind="unreal" title="Watch it run">
+In the ABP editor, choose your playing character in the **debug object** dropdown on the toolbar while playing in the editor. The graph lights up: active states glow, transitions flash, and variables show live values.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>Layering: upper body separately
+
+To aim a rifle while running, the arms need a different pose from the legs. **Layered blend per bone** blends a second pose in from a chosen bone up.
+
+<Steps title="Upper body slot">
+
+1. In the AnimGraph, after the state machine, add a **Slot** node named `UpperBody` (create the slot group in **Window > Anim Slot Manager**). Montages played in this slot (lesson 5-3) will override it.
+2. Add **Layered blend per bone**: **Base Pose** is the locomotion, **Blend Pose 0** is a rifle-aim pose (or the UpperBody slot's output).
+3. In its **Layer Setup**, add a **Branch Filter** on bone `spine_01`, **Blend Depth** 0. Everything from `spine_01` up uses the blend pose; legs keep running.
+4. Tick **Mesh Space Rotation Blend** so the upper body faces the right way when the hips turn.
+
+</Steps>
+
+An **aim offset** (a blend space of additive poses by `AimPitch` and `AimYaw`) on top of that makes the rifle point where the camera looks.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Character T-poses | No Anim Class on the mesh, or ABP for another skeleton | Set **Anim Class**; check the skeleton matches |
+| Stuck in the jump | No transition back, or `bIsFalling` never updates | Check `NativeUpdateAnimation` runs (parent class set?) |
+| Sliding feet when walking | Blend space speeds don't match the clips' real speed | Set each sample at the speed the clip actually moves |
+| Snapping between walk and run | No smoothing | Blend space axis smoothing, longer transition blend |
+| Warnings about thread-safe access | Graph or rule calls a non-thread-safe function | Read cached variables; mark helper functions **Thread Safe** |
+| Upper body twists strangely | Layered blend in local space | Tick **Mesh Space Rotation Blend** |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does a blend space do?', o:['Switches states','Mixes several clips by one or two input values, like speed and direction','Plays a montage','Fixes foot sliding'], a:1, w:'It blends between samples placed on a grid of input values.'},
+  {q:'Why split NativeUpdateAnimation and NativeThreadSafeUpdateAnimation?', o:['Style only','The thread-safe one runs in parallel on a worker thread, so heavy maths there doesn\'t slow the game thread','Thread-safe runs first','Unreal requires two functions'], a:1, w:'Copy on the game thread, compute on worker threads.'},
+  {q:'Jump Start → Falling should happen when the jump-start clip finishes. Which rule?', o:['bIsFalling','Automatic Rule Based on Sequence Player in State','Speed > 0','A timer'], a:1, w:'The automatic rule transitions as the clip nears its end.'},
+  {q:'How do you make the legs run while the arms aim?', o:['Two characters','Layered blend per bone from spine_01','A second state machine on the same output','Root motion'], a:1, w:'Layered blend applies a second pose from a chosen bone up.'},
+  {q:'Your ABP shows a T-pose in game. First thing to check?', o:['The blend space axes','That the mesh\'s Anim Class is set to an ABP for its skeleton','The Game Mode','Lumen'], a:1, w:'A T-pose usually means no animation is being applied.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Crouch states
+
+Add crouched walking: a second blend space for crouched clips, used when `bIsCrouched`.
+
+<details>
+<summary>Show a solution</summary>
+
+Make `BS_CrouchLocomotion` (same axes, crouch idle and crouch walk clips, max speed matching **Max Walk Speed Crouched**). In the **Idle/Move** state, use **Blend Poses by bool** with `bIsCrouched` choosing between the two blend spaces, with a 0.25 s blend time. That's simpler than separate crouch states and keeps jump and fall transitions working from both. Crouch idle to stand idle then blends smoothly with no extra states.
+</details>
+
+### 2. Lean into turns
+
+Running characters look better leaning into turns. Compute a lean value and use it.
+
+<details>
+<summary>Show a solution</summary>
+
+In C++, store last frame's yaw and compute the turn rate in the thread-safe update:
+
+```cpp
+const float YawDelta = FRotator::NormalizeAxis(ActorRotation.Yaw - LastYaw);
+LastYaw = ActorRotation.Yaw;
+const float TurnRate = DeltaSeconds > 0.f ? YawDelta / DeltaSeconds : 0.f;     // degrees per second
+LeanAmount = FMath::FInterpTo(LeanAmount, FMath::Clamp(TurnRate / 180.f, -1.f, 1.f), DeltaSeconds, 6.f);
+```
+
+Expose `LeanAmount` as `BlueprintReadOnly`. In the AnimGraph, after the state machine, add a 1D **additive** blend space of "lean left / none / lean right" poses driven by `LeanAmount`, scaled by `Speed / 650` so a standing turn doesn't lean.
+</details>
+
+### 3. Idle variations
+
+Standing still for ten seconds should play a random "look around" or "stretch" idle, then return to the normal idle.
+
+<details>
+<summary>Show a solution</summary>
+
+Inside **Idle/Move**, replace the blend space with a small nested state machine: **Locomotion** (the blend space) and **IdleBreak**. Track `IdleTime` in the thread-safe update (add delta while `!bShouldMove`, reset when moving). Transition to **IdleBreak** when `IdleTime > 10`; inside it, a **Random Sequence Player** with your idle-break clips, set to play once. Transition back when the clip ends or `bShouldMove` becomes true, and reset `IdleTime` on leaving (a state's **On State Exit** event, or reset in C++ when the break finishes).
+</details>

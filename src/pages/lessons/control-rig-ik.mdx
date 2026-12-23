@@ -1,0 +1,285 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Control Rig and IK: feet on stairs, hands on the rifle"
+sheet: n
+module: n4
+meta: about 2½ hours · after lesson 5-2 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "Animations are made on flat ground with an empty hand. In a game the ground slopes, stairs step and every rifle grips differently. Inverse kinematics (IK) fixes the pose after the animation plays: tell it where a foot or hand should end up and it bends the limb to get there. You'll plant the feet on stairs and slopes, lower the hips to match, and lock the left hand onto any rifle's grip, with a C++ anim instance doing the traces and Control Rig or IK nodes doing the bending."
+video: -Rl6ecndCHA
+videoNote: "Foot IK set up step by step so feet sit on slopes and stairs. This lesson does the traces in C++ for speed and adds hand IK for weapons."
+buildsOn:
+  - animation-blueprints
+next:
+  href: lessons/motion-matching/
+  label: "Next: Motion Matching"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Trace, offset, bend
+
+<Fig name="n4-footik" wide caption="On stairs, one foot is higher than the other. Trace down under each foot to find the real ground. Lower the <b>pelvis</b> by the bigger drop so the lower foot can reach, then let <b>two-bone IK</b> bend each leg (thigh, calf, foot) so its foot lands on its own hit point, rotated to the surface." />
+
+| Term | Means |
+|---|---|
+| **FK** (forward kinematics) | Rotate bones from the root out: what animations do |
+| **IK** (inverse kinematics) | Choose where the end bone goes; solve the rotations up the chain |
+| **Two Bone IK** | Exact, fast solver for a 3-bone limb (thigh-calf-foot, upper arm-forearm-hand) with a **pole** saying which way the knee or elbow points |
+| **Full Body IK** | Solver for many goals at once (both feet, both hands, hips); slower, very flexible |
+| **Control Rig** | A node graph that edits the pose after (or instead of) animation, runs fast, and can also be used to animate in the editor |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity's Humanoid has built-in foot IK ("IK Pass" plus `OnAnimatorIK`) and the Animation Rigging package's **Two Bone IK Constraint**. In Unreal, the AnimGraph's **Two Bone IK** node and **Control Rig** play those roles. You still provide the targets, just as you would in `OnAnimatorIK`.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Compute targets in C++
+
+Traces touch the world, so they belong on the game thread. The anim instance does four traces per frame and smooths the results.
+
+<Code file="IKAnimInstance.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "HeroAnimInstance.h"
+#include "IKAnimInstance.generated.h"
+
+// Adds foot and hand IK targets on top of the locomotion variables from lesson 5-2.
+UCLASS()
+class MYGAME_API UIKAnimInstance : public UHeroAnimInstance
+{
+    GENERATED_BODY()
+
+public:
+    // The weapon component holding a "LeftHandGrip" socket. Null = no hand IK.
+    UFUNCTION(BlueprintCallable, Category = "IK")
+    void SetLeftHandTarget(USceneComponent* Weapon, FName GripSocket = "LeftHandGrip");
+
+protected:
+    virtual void NativeUpdateAnimation(float DeltaSeconds) override;
+
+    // Read by Two Bone IK / Control Rig. Offsets are in world-space centimetres along Z.
+    UPROPERTY(BlueprintReadOnly, Category = "IK|Feet") float LeftFootOffset = 0.f;
+    UPROPERTY(BlueprintReadOnly, Category = "IK|Feet") float RightFootOffset = 0.f;
+    UPROPERTY(BlueprintReadOnly, Category = "IK|Feet") float PelvisOffset = 0.f;
+    UPROPERTY(BlueprintReadOnly, Category = "IK|Feet") FRotator LeftFootRotation = FRotator::ZeroRotator;
+    UPROPERTY(BlueprintReadOnly, Category = "IK|Feet") FRotator RightFootRotation = FRotator::ZeroRotator;
+    UPROPERTY(BlueprintReadOnly, Category = "IK|Feet") float FootIKAlpha = 0.f;
+
+    // Left hand target in the right hand's space: stays correct while the rifle moves.
+    UPROPERTY(BlueprintReadOnly, Category = "IK|Hands") FVector LeftHandLocation = FVector::ZeroVector;
+    UPROPERTY(BlueprintReadOnly, Category = "IK|Hands") float LeftHandAlpha = 0.f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "IK") FName LeftFootBone = "foot_l";
+    UPROPERTY(EditDefaultsOnly, Category = "IK") FName RightFootBone = "foot_r";
+    UPROPERTY(EditDefaultsOnly, Category = "IK") FName RightHandBone = "hand_r";
+    // How far above and below the foot to look for ground.
+    UPROPERTY(EditDefaultsOnly, Category = "IK") float TraceUp = 50.f;
+    UPROPERTY(EditDefaultsOnly, Category = "IK") float TraceDown = 75.f;
+    // Height of the ankle bone above the sole.
+    UPROPERTY(EditDefaultsOnly, Category = "IK") float FootHeight = 10.f;
+    UPROPERTY(EditDefaultsOnly, Category = "IK") float InterpSpeed = 15.f;
+
+private:
+    // Returns the Z offset needed for this foot, and the surface rotation.
+    float TraceFoot(FName Bone, FRotator& OutRotation) const;
+
+    TWeakObjectPtr<USceneComponent> HandTargetComponent;
+    FName HandGripSocket;
+};
+```
+</Code>
+
+<Code file="IKAnimInstance.cpp" on="Source/MyGame/Private">
+```cpp
+#include "IKAnimInstance.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/World.h"
+
+void UIKAnimInstance::SetLeftHandTarget(USceneComponent* Weapon, FName GripSocket)
+{
+    HandTargetComponent = Weapon;
+    HandGripSocket = GripSocket;
+}
+
+float UIKAnimInstance::TraceFoot(FName Bone, FRotator& OutRotation) const
+{
+    OutRotation = FRotator::ZeroRotator;
+    const USkeletalMeshComponent* Mesh = GetSkelMeshComponent();
+    const ACharacter* Character = Cast<ACharacter>(TryGetPawnOwner());
+    if (!Mesh || !Character)
+    {
+        return 0.f;
+    }
+    // Trace at the foot's X/Y, but from the capsule's bottom: the foot's own height is
+    // what the animation says, and we want where the ground really is.
+    const FVector Foot = Mesh->GetSocketLocation(Bone);
+    const float CapsuleBottom = Character->GetActorLocation().Z - Character->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+    const FVector Start(Foot.X, Foot.Y, CapsuleBottom + TraceUp);
+    const FVector End(Foot.X, Foot.Y, CapsuleBottom - TraceDown);
+
+    FHitResult Hit;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(FootIK), false, Character);
+    if (!GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params))
+    {
+        return 0.f;
+    }
+    // Tilt the foot to the surface: pitch from the normal's X, roll from its Y.
+    const FVector N = Hit.ImpactNormal;
+    OutRotation.Roll = FMath::RadiansToDegrees(FMath::Atan2(N.Y, N.Z));
+    OutRotation.Pitch = -FMath::RadiansToDegrees(FMath::Atan2(N.X, N.Z));
+    return Hit.ImpactPoint.Z - CapsuleBottom;
+}
+
+void UIKAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
+{
+    Super::NativeUpdateAnimation(DeltaSeconds);
+    const ACharacter* Character = Cast<ACharacter>(TryGetPawnOwner());
+    if (!Character)
+    {
+        return;
+    }
+
+    // Feet: only while standing on the ground; fade out in the air.
+    const bool bGrounded = !Character->GetCharacterMovement()->IsFalling();
+    FootIKAlpha = FMath::FInterpTo(FootIKAlpha, bGrounded ? 1.f : 0.f, DeltaSeconds, 10.f);
+
+    FRotator LRot, RRot;
+    const float LTarget = bGrounded ? TraceFoot(LeftFootBone, LRot) : 0.f;
+    const float RTarget = bGrounded ? TraceFoot(RightFootBone, RRot) : 0.f;
+    // The pelvis must drop by the LOWER foot's offset (most negative), never rise.
+    const float PelvisTarget = FMath::Min(0.f, FMath::Min(LTarget, RTarget));
+
+    LeftFootOffset = FMath::FInterpTo(LeftFootOffset, LTarget, DeltaSeconds, InterpSpeed);
+    RightFootOffset = FMath::FInterpTo(RightFootOffset, RTarget, DeltaSeconds, InterpSpeed);
+    PelvisOffset = FMath::FInterpTo(PelvisOffset, PelvisTarget, DeltaSeconds, InterpSpeed);
+    LeftFootRotation = FMath::RInterpTo(LeftFootRotation, LRot, DeltaSeconds, InterpSpeed);
+    RightFootRotation = FMath::RInterpTo(RightFootRotation, RRot, DeltaSeconds, InterpSpeed);
+
+    // Left hand: the grip socket's position, converted into hand_r space.
+    USceneComponent* Weapon = HandTargetComponent.Get();
+    const USkeletalMeshComponent* Mesh = GetSkelMeshComponent();
+    if (Weapon && Mesh && Weapon->DoesSocketExist(HandGripSocket))
+    {
+        const FVector GripWorld = Weapon->GetSocketLocation(HandGripSocket);
+        const FTransform RightHand = Mesh->GetSocketTransform(RightHandBone);
+        LeftHandLocation = RightHand.InverseTransformPosition(GripWorld);
+        LeftHandAlpha = FMath::FInterpTo(LeftHandAlpha, 1.f, DeltaSeconds, 10.f);
+    }
+    else
+    {
+        LeftHandAlpha = FMath::FInterpTo(LeftHandAlpha, 0.f, DeltaSeconds, 10.f);
+    }
+}
+```
+</Code>
+
+Three details that matter:
+
+- The pelvis **only drops**. If it rose to meet the higher foot, the other leg couldn't reach the lower step.
+- Every value is **interpolated**. Without it, walking onto a step makes the hips snap down one frame later, and the feet visibly pop.
+- The hand target is stored **relative to the right hand**, not in world space. The rifle is held in the right hand, so the grip's position relative to that hand barely changes even when the character runs, recoils or aims up.
+
+## <span class="sec-tag">Step 2</span>Bend the limbs
+
+You can bend the limbs with AnimGraph nodes or a Control Rig. Both read the same variables.
+
+<Steps title="AnimGraph nodes (simplest)">
+
+1. Reparent `ABP_Hero` to `IKAnimInstance` (**Class Settings > Parent Class**). Your graphs keep working.
+2. After the state machine and slot, add **Transform (Modify) Bone** on `pelvis`: **Translation** mode **Add to Existing**, space **World Space**, translation `(0, 0, PelvisOffset)`, **Alpha** `FootIKAlpha`.
+3. Add **Two Bone IK** for `foot_l`: **Effector Location Space** World, location = the foot's current world location + `(0, 0, LeftFootOffset + FootHeight)`. Simpler: use **IK bones** `ik_foot_l` (the Mannequin has them) and move those instead. Set the **Joint Target** (pole) in front of the knee so it bends forwards.
+4. Same for `foot_r`. Then a **Transform (Modify) Bone** on each foot with `LeftFootRotation` / `RightFootRotation`, **Add to Existing**, alpha `FootIKAlpha`.
+5. For the left hand: **Two Bone IK** on `hand_l`, **Effector Location Space** Bone Space, **Effector Target** `hand_r`, location `LeftHandLocation`, alpha `LeftHandAlpha`. Joint target: a point below and outward from the left elbow.
+
+</Steps>
+
+<BP name="ABP_Hero" graph="AnimGraph" rows={[
+  ['fn:Locomotion|State Machine', 'fn:Slot|UpperBody', 'fn:Transform (Modify) Bone|pelvis Z + PelvisOffset', 'fn:Two Bone IK|foot_l', 'fn:Two Bone IK|foot_r', 'fn:Two Bone IK|hand_l → grip', 'fn:Output Pose'],
+]} note="IK nodes go after everything that creates the pose. They run in component space; Unreal inserts the local-to-component conversion for you." />
+
+<Steps title="Control Rig (cleaner, scales further)">
+
+1. Right-click > **Animation > Control Rig > Control Rig** (the plain one, not a Modular Rig). Import the Mannequin's hierarchy (**Rig Hierarchy > Import**).
+2. Add variables `LeftFootOffset`, `RightFootOffset`, `PelvisOffset` and `FootIKAlpha`, and make each **Public** (the eye icon) so it appears as a pin on the Control Rig node.
+3. In **Forwards Solve**: **Offset Transform** on `pelvis` by `(0, 0, PelvisOffset)`; then **Basic IK** (or **Two Bone IK** in older versions) for each leg, effector = the foot's current transform + offset.
+4. Or use **Full Body IK** with goals on both feet and the pelvis: it balances the whole body, so the spine adjusts too.
+5. In `ABP_Hero`, add a **Control Rig** node after the slot, pick your rig, and connect the variables from the anim instance.
+
+</Steps>
+
+<Callout kind="tip" title="Control Rig can trace too">
+Control Rig has its own **Sphere Trace By Channel** node, so a rig can find the ground itself. Doing traces in the anim instance (as here) keeps the rig simple and lets gameplay code reuse the results, for example to play a footstep sound for the surface under each foot.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Give the rifle a grip
+
+<Steps title="Hand IK target">
+
+1. Open the rifle's static or skeletal mesh and add a socket `LeftHandGrip` on the foregrip, where the palm should rest.
+2. In `BP_Hero` (or the equipment component from lesson 5-1), after equipping, call **Set Left Hand Target** on the anim instance with the rifle's mesh component.
+3. When holstering, call it with **None** so the hand releases smoothly (the alpha fades out).
+
+</Steps>
+
+Every rifle now places the left hand correctly, whatever its length, without a separate idle animation per weapon.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Knees bend backwards | Pole / joint target behind the leg | Put the joint target in front of the knee, in the mesh's space |
+| Character floats on stairs | Pelvis not lowered | Apply `PelvisOffset` before the leg IK |
+| Feet pop on each step | No interpolation | Interpolate offsets and rotations |
+| Feet stick to the floor while jumping | IK still on in the air | Fade alpha to 0 when falling |
+| Left hand lags behind the gun | Target stored in world space | Store it in the right hand's space |
+| Legs over-stretched | Trace hit far below (a ledge) | Clamp offsets, e.g. to ±45 cm |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does IK do?', o:['Plays animations','Given where an end bone should be, rotates the chain to reach it','Blends clips by speed','Simulates physics'], a:1, w:'Inverse kinematics solves joint rotations for a target.'},
+  {q:'On stairs, the pelvis should move by…', o:['The higher foot\'s offset','The lower foot\'s offset, only downwards','The average of both','Nothing'], a:1, w:'Dropping to the lower foot lets both legs reach.'},
+  {q:'Why do the traces live in NativeUpdateAnimation, not the thread-safe update?', o:['They\'re faster there','Traces touch the world, which isn\'t thread-safe','The thread-safe one can\'t read bones','No reason'], a:1, w:'World queries must run on the game thread.'},
+  {q:'What decides which way a two-bone IK knee bends?', o:['The effector','The joint target (pole)','The alpha','The skeleton\'s scale'], a:1, w:'The pole picks the bend plane.'},
+  {q:'Why store the left-hand target relative to hand_r?', o:['Required by Unreal','The rifle moves with the right hand, so that offset stays almost constant and the hand never lags','It\'s smaller','For root motion'], a:1, w:'Bone-relative targets follow the weapon exactly.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Footstep sounds by surface
+
+Use the foot traces to play a different footstep sound on grass, stone and metal.
+
+<details>
+<summary>Show a solution</summary>
+
+Set `Params.bReturnPhysicalMaterial = true` in `TraceFoot`, and store the hit's `PhysMaterial` per foot. Give your physical materials **Surface Types** (Project Settings > Physics > Physical Surface: Grass, Stone, Metal). Add footstep **notifies** to the walk and run animations at each heel strike, with a `bLeftFoot` property. In the notify, read the anim instance's stored surface for that foot (`UPhysicalMaterial::DetermineSurfaceType`) and play the matching sound from a `TMap<TEnumAsByte<EPhysicalSurface>, USoundBase*>` at the foot's location. Lesson 8-6 turns this into a MetaSound with random variations.
+</details>
+
+### 2. Look at
+
+Make the character's head turn towards an interesting actor (an NPC talking to them) within 70° either side.
+
+<details>
+<summary>Show a solution</summary>
+
+In C++, add `FVector LookAtTarget` and `float LookAtAlpha`. Each update, if a target is set, compute the direction from the `head` bone to the target in the actor's local space; if its yaw is within ±70°, blend alpha to 1, else to 0. In the AnimGraph, add a **Look At** node (or Control Rig **Aim** node) on `head`, with **Look at Location** the target and alpha `LookAtAlpha`, and a smaller one on `neck_01` so the turn spreads over two bones. Clamp, so the head never turns like an owl.
+</details>
+
+### 3. Slope lean
+
+On a steep slope, the character should lean into it slightly when going uphill.
+
+<details>
+<summary>Show a solution</summary>
+
+Compute the slope from the floor normal (`CharacterMovement->CurrentFloor.HitResult.ImpactNormal`) and the velocity direction: `SlopeDot = FVector::DotProduct(Normal, VelocityDirection)`. Negative means uphill. Map it to a lean angle (for example up to 10°), interpolate it, and apply it as an additive rotation on `spine_01` with **Transform (Modify) Bone**, or as an additive "lean forward" pose blended by the value. Scale by speed so a standing character on a slope doesn't lean.
+</details>

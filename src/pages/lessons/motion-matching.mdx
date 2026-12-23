@@ -1,0 +1,306 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Motion Matching and the Game Animation Sample"
+sheet: n
+module: n5
+meta: about 2 hours · after lesson 5-2 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "A state machine needs a state and a transition for every situation: start, stop, turn 90°, turn 180°, plant and pivot. Motion Matching replaces most of that. You give it a database of animation and, every few frames, it picks the frame whose pose and future path best match where the character is and where it's going. You'll learn how it decides, set up Epic's free Game Animation Sample, put your own character on it, and drive walk, run and sprint gaits from C++."
+video: pZBDXjBEA9s
+videoNote: "A first look at Unreal's Motion Matching: what it is and how the pieces fit. The second video shows importing the Game Animation Sample's motion matching setup into your own project."
+more:
+  - V6fFHS_ytWw
+next:
+  href: lessons/ragdolls/
+  label: "Next: physics assets, ragdolls and hit reactions"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Search, don't script
+
+<Fig name="n5-motionmatching" wide caption="Each search compares the character's current pose and <b>wanted trajectory</b> (where input says it will be over the next second) against every frame in the <b>Pose Search Database</b>. Each frame gets a <b>cost</b>: how different it is. The cheapest frame wins and the character blends to it. Here a left-turning jog frame matches a path that curves left." />
+
+| Piece | What it is |
+|---|---|
+| **Pose Search Schema** | What gets compared: which bones (feet, pelvis), their positions and velocities, and trajectory points at past and future times |
+| **Pose Search Database** | A set of animations, indexed with the schema; often hundreds of clips |
+| **Trajectory** | The character's recent path and its predicted path, made from velocity and input every frame |
+| **Motion Matching node** | In the AnimGraph: searches the database, blends to the result |
+| **Chooser Table** | Picks which database to search from game state: walking or running, crouched, holding a rifle |
+
+<Callout kind="core" title="Why it looks better">
+A state machine plays "start running" from its first frame, every time. Motion Matching can jump into the middle of any clip that fits: the second step of a run start, a turn already half done. The result is responsive and varied without hand-built transitions. The price: you need a lot of animation, recorded to cover the moves (starts, stops, turns at many angles, pivots), and more memory and CPU than a simple state machine.
+</Callout>
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity has no built-in motion matching; studios use third-party packages (for example Kinematica, now discontinued, or asset store solutions). In Unreal it ships with the engine as the **Pose Search** plugin and is production-ready since 5.4.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Open the Game Animation Sample
+
+Epic's **Game Animation Sample** is a free project with around 500 animations already set up for Motion Matching: walking, running, sprinting, crouching, jumping, vaulting and traversal.
+
+<Steps title="Get the sample">
+
+1. On **Fab** (or the Epic Games Launcher's **Samples** tab), find **Game Animation Sample Project** and create a project from it with your engine version.
+2. Open the level and play. Try tapping and holding directions, turning sharply, stopping. Notice the plants and pivots.
+3. Open **Tools > Debug > Rewind Debugger**, record a few seconds of play, and select the character. Its Pose Search track shows each search, the frame chosen and its cost, and you can scrub back through them.
+4. Open `CBP_SandboxCharacter` (the character) and its Animation Blueprint. The AnimGraph is short: a **Motion Matching** node fed by a Chooser, plus layers and IK after it.
+
+</Steps>
+
+<Callout kind="warn" title="Licence">
+The sample's animations are free to use in Unreal Engine projects, including commercial games. Read the licence on its Fab page before shipping, as you would for any asset.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>The pieces in the sample
+
+<Steps title="Follow one search">
+
+1. In the Content Browser, filter by **Pose Search Database**. Open one of the dense ones (for example a walk set). The list on the left is its animations; the viewport previews any frame.
+2. Open the **Schema** it uses. **Channels** lists what's compared: trajectory points (for example at −0.4 s, 0, +0.35 s, +0.7 s, +1.0 s), and pose features (foot positions and velocities, pelvis velocity). Each has a **weight**: higher means it matters more.
+3. Open the **Chooser Table** the AnimGraph uses. Each row is a condition (gait = Run, stance = Stand…) and the database to search when it's true.
+4. Back in the AnimGraph, look at what feeds the trajectory: velocity history and a prediction from the movement settings (max speed, acceleration, braking, rotation rate).
+
+</Steps>
+
+That last point is important: the predicted path must match how the capsule really moves. If you change movement settings without updating what the trajectory expects, the chosen animations won't match the motion and feet will slide.
+
+## <span class="sec-tag">Step 3</span>Your character on the sample
+
+<Steps title="Retarget onto your character">
+
+1. Migrate the sample's character, its Animation Blueprint and the content it references into your project (**right-click > Asset Actions > Migrate**). It brings the databases with it.
+2. If your character uses the UE5 Mannequin skeleton, just set your mesh on the character. Done.
+3. If not, retarget at runtime as lesson 5-1 showed: keep the sample's Mannequin as an invisible **leader** that runs the Animation Blueprint, and make your mesh follow it with a **Retarget Pose From Mesh** node in a small post-process ABP.
+4. Test turns and stops on your mesh. If the feet slide more than on the Mannequin, check its retarget pose and leg chains.
+
+</Steps>
+
+## <span class="sec-tag">Step 4</span>Gaits from C++
+
+The sample switches databases by **gait**. A small C++ component owns that state and keeps the movement component's speed in step with it, so the trajectory prediction and the real motion agree.
+
+<Code file="GaitComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "GaitComponent.generated.h"
+
+UENUM(BlueprintType)
+enum class EGait : uint8
+{
+    Walk,
+    Run,
+    Sprint
+};
+
+USTRUCT(BlueprintType)
+struct FGaitSettings
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) float MaxSpeed = 450.f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) float MaxAcceleration = 800.f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) float BrakingDeceleration = 800.f;
+    // Degrees per second the capsule turns to face movement.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) float TurnRate = 500.f;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnGaitChanged, EGait, NewGait);
+
+UCLASS(ClassGroup = (Movement), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UGaitComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(BlueprintCallable, Category = "Gait") void SetWantsToWalk(bool bWalk);
+    UFUNCTION(BlueprintCallable, Category = "Gait") void SetWantsToSprint(bool bSprint);
+
+    UFUNCTION(BlueprintPure, Category = "Gait") EGait GetGait() const { return Gait; }
+
+    UPROPERTY(BlueprintAssignable, Category = "Gait")
+    FOnGaitChanged OnGaitChanged;
+
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Gait")
+    TMap<EGait, FGaitSettings> Settings;
+
+    // Sprint only when moving mostly forwards (dot of velocity and facing).
+    UPROPERTY(EditDefaultsOnly, Category = "Gait")
+    float SprintMinForwardDot = 0.7f;
+
+private:
+    EGait ChooseGait() const;
+    void ApplyGait(EGait NewGait);
+
+    bool bWantsToWalk = false;
+    bool bWantsToSprint = false;
+    EGait Gait = EGait::Run;
+};
+```
+</Code>
+
+<Code file="GaitComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GaitComponent.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+
+namespace
+{
+    FGaitSettings MakeGait(float Speed, float Accel, float Braking, float Turn)
+    {
+        FGaitSettings S;
+        S.MaxSpeed = Speed;
+        S.MaxAcceleration = Accel;
+        S.BrakingDeceleration = Braking;
+        S.TurnRate = Turn;
+        return S;
+    }
+}
+
+void UGaitComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    if (Settings.Num() == 0)
+    {
+        // Starting values if none were set in the editor; tune them to your animations.
+        Settings.Add(EGait::Walk, MakeGait(200.f, 600.f, 600.f, 300.f));
+        Settings.Add(EGait::Run, MakeGait(450.f, 800.f, 800.f, 500.f));
+        Settings.Add(EGait::Sprint, MakeGait(700.f, 800.f, 800.f, 350.f));
+    }
+    ApplyGait(Gait);
+}
+
+void UGaitComponent::SetWantsToWalk(bool bWalk) { bWantsToWalk = bWalk; }
+void UGaitComponent::SetWantsToSprint(bool bSprint) { bWantsToSprint = bSprint; }
+
+EGait UGaitComponent::ChooseGait() const
+{
+    if (bWantsToWalk)
+    {
+        return EGait::Walk;
+    }
+    if (bWantsToSprint)
+    {
+        const AActor* Owner = GetOwner();
+        const FVector Velocity = Owner->GetVelocity().GetSafeNormal2D();
+        // Sideways or backwards sprinting looks wrong; fall back to run.
+        if (FVector::DotProduct(Velocity, Owner->GetActorForwardVector()) >= SprintMinForwardDot)
+        {
+            return EGait::Sprint;
+        }
+    }
+    return EGait::Run;
+}
+
+void UGaitComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    const EGait Wanted = ChooseGait();
+    if (Wanted != Gait)
+    {
+        ApplyGait(Wanted);
+    }
+}
+
+void UGaitComponent::ApplyGait(EGait NewGait)
+{
+    Gait = NewGait;
+    const ACharacter* Character = Cast<ACharacter>(GetOwner());
+    const FGaitSettings* S = Settings.Find(NewGait);
+    if (Character && S)
+    {
+        UCharacterMovementComponent* Move = Character->GetCharacterMovement();
+        Move->MaxWalkSpeed = S->MaxSpeed;
+        Move->MaxAcceleration = S->MaxAcceleration;
+        Move->BrakingDecelerationWalking = S->BrakingDeceleration;
+        Move->RotationRate = FRotator(0.f, S->TurnRate, 0.f);
+    }
+    OnGaitChanged.Broadcast(NewGait);
+}
+```
+</Code>
+
+In the Animation Blueprint, read **Get Gait** from the component in the update and pass it into the Chooser Table, whose rows pick the walk, run or sprint database. Bind your walk toggle and sprint input to **Set Wants To Walk** and **Set Wants To Sprint**.
+
+<BP name="ABP_Hero_MM" graph="Event Graph" rows={[
+  ['ev:Event Blueprint Update Animation', 'fn:Get Gait|Target: Gait Component', 'var:Set Gait'],
+  ['fn:Chooser|Gait, Stance', 'fn:Motion Matching|Database from chooser', 'fn:Output Pose'],
+]} note="The Chooser picks <i>where</i> to search; Motion Matching picks <i>which frame</i>. Turn rate and speeds must match what the animations were recorded with." />
+
+## <span class="sec-tag">Step 5</span>Add your own animations
+
+<Steps title="Extend a database">
+
+1. Open a database and **Add** your new clips (for example a limp walk). They must be on the database's skeleton.
+2. Check the **Sampling Range** of each clip: exclude a few frames at the start and end if they hold a pose that should never be picked.
+3. Mark looping clips **Looping** so the search can wrap around their end.
+4. Save: the index rebuilds automatically. Play, and use the Rewind Debugger to see whether your clips get chosen.
+5. To prefer or avoid some clips, set a **cost addend** on them in the database (negative = chosen more often).
+
+</Steps>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Feet slide when starting or stopping | Movement acceleration doesn't match the clips | Use speeds and accelerations close to the sample's |
+| Character jitters between two poses | Searches too often, or two near-equal frames | Raise the node's **Pose Jump Threshold Time** or add a cost addend |
+| New clip never chosen | Not indexed, outside sampling range, or wrong skeleton | Rebuild the index; check the range |
+| Animation lags input | Trajectory prediction too smooth | Shorter future trajectory, higher trajectory weights |
+| Big memory use | Many dense databases | Fewer channels, lower sample rate, prune similar clips |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does the Motion Matching node compare?', o:['File names','The current pose and wanted trajectory against frames in a database','Bone counts','Audio'], a:1, w:'It searches for the frame with the lowest cost against pose and trajectory features.'},
+  {q:'What does a Chooser Table do in this setup?', o:['Blends poses','Picks which database to search from game state','Builds the index','Retargets'], a:1, w:'Choosers select assets by conditions such as gait and stance.'},
+  {q:'Why keep movement settings in step with the animations?', o:['For networking','The predicted trajectory must match how the capsule really moves, or chosen clips won\'t fit and feet slide','To save memory','It isn\'t needed'], a:1, w:'Mismatched motion and animation causes sliding.'},
+  {q:'A big advantage of motion matching over a state machine?', o:['No animations needed','It can enter any fitting frame of any clip, so starts, turns and stops look natural without hand-built transitions','It uses less memory','It replaces IK'], a:1, w:'Any frame is a candidate, so transitions emerge from data.'},
+  {q:'Your new limp walk is never picked. First checks?', o:['Lighting','Skeleton, sampling range and that the index was rebuilt','The Game Mode','Root motion only'], a:1, w:'Unindexed or excluded frames can\'t be chosen.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Stamina sprint
+
+Sprinting drains stamina; at zero, the character drops to run until stamina is above 30%.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `Stamina`, `MaxStamina`, `DrainPerSecond`, `RegenPerSecond` and a `bExhausted` flag to the component. In `TickComponent`, drain while `Gait == EGait::Sprint` and regenerate otherwise. In `ChooseGait`, refuse `Sprint` while `bExhausted`; set `bExhausted` when stamina hits 0 and clear it above `0.3 * MaxStamina`. Broadcast a stamina-changed delegate for the HUD (Sheet 7). Because `ApplyGait` lowers `MaxWalkSpeed`, motion matching smoothly picks run animations: no extra work in the animation side.
+</details>
+
+### 2. Strafe mode
+
+When aiming, the character should face the camera and strafe. What changes on the movement side and on the motion matching side?
+
+<details>
+<summary>Show a solution</summary>
+
+**Movement**: turn off `bOrientRotationToMovement` and turn on `bUseControllerDesiredRotation` while aiming, so the capsule faces the camera. **Motion Matching**: the trajectory's facing now differs from its direction of travel, so you need a database of **strafe** clips (walk and run in eight directions) and a Chooser row for `bAiming = true` that searches it. The schema should include facing (orientation) in its trajectory channels so the search can tell a backwards strafe from a turn-and-run. The Game Animation Sample includes a strafe set you can study.
+</details>
+
+### 3. When not to use it
+
+For a top-down strategy game with 200 small units, would you use motion matching? Why or why not?
+
+<details>
+<summary>Show a solution</summary>
+
+Probably not. Each searching character costs CPU every few frames, and the benefit (subtle starts, turns and pivots) is invisible on small units seen from far away. A simple blend space, possibly with **animation sharing** or **vertex animation textures** for crowds, is far cheaper. Motion matching shines on the player character and close-up NPCs. A common mix: motion matching for the hero and nearby characters, state machines with LOD-based simplification for the rest.
+</details>

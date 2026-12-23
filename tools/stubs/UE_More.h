@@ -19,7 +19,7 @@ using FOnMontageBlendingOutStarted = TDelegate<void(UAnimMontage*, bool)>;
 class UAnimInstance : public UObject {
 public:
     virtual void NativeInitializeAnimation(); virtual void NativeUpdateAnimation(float DeltaSeconds); virtual void NativeThreadSafeUpdateAnimation(float DeltaSeconds); virtual void NativeBeginPlay(); virtual void NativeUninitializeAnimation();
-    APawn* TryGetPawnOwner() const; AActor* GetOwningActor() const; USkeletalMeshComponent* GetOwningComponent() const;
+    APawn* TryGetPawnOwner() const; AActor* GetOwningActor() const; USkeletalMeshComponent* GetOwningComponent() const; USkeletalMeshComponent* GetSkelMeshComponent() const;
     float Montage_Play(UAnimMontage* M, float Rate = 1.f, int ReturnType = 0, float Start = 0.f, bool bStopAll = true); void Montage_Stop(float Blend, const UAnimMontage* M = nullptr); void Montage_Pause(const UAnimMontage* M = nullptr); void Montage_Resume(const UAnimMontage* M);
     void Montage_JumpToSection(FName S, const UAnimMontage* M = nullptr); void Montage_SetNextSection(FName From, FName To, const UAnimMontage* M = nullptr); bool Montage_IsPlaying(const UAnimMontage* M) const; bool Montage_IsActive(const UAnimMontage* M) const; FName Montage_GetCurrentSection(const UAnimMontage* M = nullptr) const; void Montage_SetPlayRate(const UAnimMontage* M, float R = 1.f);
     void Montage_SetEndDelegate(FOnMontageEnded& D, UAnimMontage* M = nullptr); void Montage_SetBlendingOutDelegate(FOnMontageBlendingOutStarted& D, UAnimMontage* M = nullptr); bool IsAnyMontagePlaying() const; UAnimMontage* GetCurrentActiveMontage() const;
@@ -36,7 +36,7 @@ class USkeletalMeshComponent : public USkinnedMeshComponent {
 public:
     UAnimInstance* GetAnimInstance() const; template <typename T> T* GetAnimInstance_T() const; void SetAnimInstanceClass(UClass* C); void SetSkeletalMesh(USkeletalMesh* M, bool bReinit = true); USkeletalMesh* GetSkeletalMeshAsset() const;
     void PlayAnimation(UAnimSequenceBase* A, bool bLoop); void SetAnimationMode(int M); void Stop(); bool IsPlaying() const;
-    void SetAllBodiesSimulatePhysics(bool b); void SetAllBodiesBelowSimulatePhysics(FName Bone, bool b, bool bInclude = true); void SetAllBodiesBelowPhysicsBlendWeight(FName Bone, float W, bool bSkipCustom = false, bool bInclude = true); void SetAllBodiesPhysicsBlendWeight(float W, bool bSkipCustom = false);
+    void SetAllBodiesSimulatePhysics(bool b); void SetAllPhysicsLinearVelocity(FVector V, bool bAdd = false); void SetAllBodiesBelowSimulatePhysics(FName Bone, bool b, bool bInclude = true); void SetAllBodiesBelowPhysicsBlendWeight(FName Bone, float W, bool bSkipCustom = false, bool bInclude = true); void SetAllBodiesPhysicsBlendWeight(float W, bool bSkipCustom = false);
     void SetPhysicsBlendWeight(float W); void ResetAllBodiesSimulatePhysics(); void SetSimulatePhysics(bool b); void WakeAllRigidBodies(); void SetAllMotorsAngularDriveParams(float Spring, float Damping, float Force, bool bSkipCustom = false);
     void AddImpulseToAllBodiesBelow(const FVector& I, FName Bone = NAME_None, bool bVelChange = false, bool bInclude = true); void SetConstraintMode_Dummy();
     TSubclassOf<UAnimInstance> AnimClass; bool bPauseAnims = false; void SetUpdateAnimationInEditor(bool b); void bEnableUpdateRateOptimizations_Dummy(); bool bEnableUpdateRateOptimizations = false; int VisibilityBasedAnimTickOption = 0;

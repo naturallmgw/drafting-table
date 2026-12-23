@@ -622,6 +622,7 @@ struct FHitResult {
     AActor* GetActor() const; UPrimitiveComponent* GetComponent() const; bool IsValidBlockingHit() const;
 };
 struct FOverlapResult { AActor* GetActor() const; UPrimitiveComponent* GetComponent() const; };
+#define SCENE_QUERY_STAT(Name) FName(#Name)
 struct FCollisionQueryParams { FCollisionQueryParams() {} FCollisionQueryParams(FName Tag, bool bTraceComplex = false, const AActor* Ignore = nullptr);
     void AddIgnoredActor(const AActor* A); void AddIgnoredActors(const TArray<AActor*>& A); void AddIgnoredComponent(const UPrimitiveComponent* C); bool bTraceComplex = false; bool bReturnPhysicalMaterial = false; static const FCollisionQueryParams DefaultQueryParam; };
 struct FCollisionObjectQueryParams { FCollisionObjectQueryParams() {} FCollisionObjectQueryParams(ECollisionChannel C); void AddObjectTypesToQuery(ECollisionChannel C); static const FCollisionObjectQueryParams AllObjects; static const FCollisionObjectQueryParams AllDynamicObjects; };
@@ -794,6 +795,7 @@ class UWidgetComponent;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FActorBeginOverlapSignature, AActor*, OverlappedActor, AActor*, OtherActor);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FActorEndOverlapSignature, AActor*, OverlappedActor, AActor*, OtherActor);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FActorHitSignature, AActor*, SelfActor, AActor*, OtherActor, FVector, NormalImpulse, const FHitResult&, Hit);
+struct FTakePointDamageSignature : TDynMulticast<void(AActor*, float, AController*, FVector, UPrimitiveComponent*, FName, FVector, const UDamageType*, AActor*)> {};
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FiveParams(FTakeAnyDamageSignature, AActor*, DamagedActor, float, Damage, const UDamageType*, DamageType, AController*, InstigatedBy, AActor*, DamageCauser);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FActorDestroyedSignature_Fwd, AActor*, A, AActor*, B);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FActorDestroyedSignature, AActor*, DestroyedActor);
@@ -805,7 +807,7 @@ public:
     FActorTickFunction PrimaryActorTick;
     TObjectPtr<USceneComponent> RootComponent;
     TArray<FName> Tags; bool bReplicates = false; bool bAlwaysRelevant = false; bool bNetLoadOnClient = true; float InitialLifeSpan = 0; float NetUpdateFrequency = 100; float MinNetUpdateFrequency = 2; float NetCullDistanceSquared = 0; bool bOnlyRelevantToOwner = false; ENetDormancy NetDormancy = ENetDormancy::DORM_Awake; bool bCanBeDamaged = true; bool bFindCameraComponentWhenViewTarget = true; bool bGenerateOverlapEventsDuringLevelStreaming = false;
-    FActorBeginOverlapSignature OnActorBeginOverlap; FActorEndOverlapSignature OnActorEndOverlap; FActorHitSignature OnActorHit; FTakeAnyDamageSignature OnTakeAnyDamage; FActorDestroyedSignature OnDestroyed; FActorEndPlaySignature OnEndPlay;
+    FActorBeginOverlapSignature OnActorBeginOverlap; FActorEndOverlapSignature OnActorEndOverlap; FActorHitSignature OnActorHit; FTakeAnyDamageSignature OnTakeAnyDamage; FTakePointDamageSignature OnTakePointDamage; FActorDestroyedSignature OnDestroyed; FActorEndPlaySignature OnEndPlay;
     virtual void BeginPlay(); virtual void EndPlay(const EEndPlayReason::Type R); virtual void Tick(float DeltaSeconds); virtual void PostInitializeComponents(); virtual void PreInitializeComponents(); virtual void OnConstruction(const FTransform& T); virtual void PostActorCreated(); virtual void Destroyed(); virtual void Reset(); virtual void PostNetInit();
     virtual void NotifyActorBeginOverlap(AActor* Other); virtual void NotifyActorEndOverlap(AActor* Other); virtual void NotifyHit(UPrimitiveComponent* My, AActor* Other, UPrimitiveComponent* OtherComp, bool bSelfMoved, FVector HitLocation, FVector HitNormal, FVector NormalImpulse, const FHitResult& Hit);
     virtual float TakeDamage(float Damage, struct FDamageEvent const& Event, AController* Instigator, AActor* Causer);

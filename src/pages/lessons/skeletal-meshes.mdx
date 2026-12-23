@@ -1,0 +1,279 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Skeletal meshes, the Mannequins and retargeting"
+sheet: n
+module: n1
+meta: about 2 hours · after Sheet 4 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "A character is three assets working together: a skeleton of bones, a skeletal mesh skinned to it, and a physics asset of collision shapes on those bones. You'll learn how they relate, import a character from outside Unreal, use the UE5 Mannequins' animations on it with an IK Retargeter, and add sockets so weapons and hats attach exactly where they should, from the editor and from C++."
+video: 7m0GIqp1wS0
+videoNote: "A clear walk-through of retargeting animations from one skeleton to another with IK Rigs and the IK Retargeter. This lesson puts that in context and adds importing and sockets."
+more:
+  - zaUzTqAEXUs
+next:
+  href: lessons/animation-blueprints/
+  label: "Next: Animation Blueprints, blend spaces and state machines"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Bones, skin and retargeting
+
+<Fig name="n1-skeletons" wide caption="Left: one <b>skeleton</b> asset can drive many <b>skeletal meshes</b>, and every animation made for that skeleton plays on all of them. Right: a character with a different skeleton needs a <b>retargeter</b>, which maps limb chains from one skeleton to the other so the same animations fit. A <b>socket</b> is a named point on a bone where things attach." />
+
+| Asset | Prefix | Holds |
+|---|---|---|
+| **Skeleton** | `SK_` | The bone hierarchy and names, plus sockets, retargeting settings and animation curves; shared by meshes and animations |
+| **Skeletal Mesh** | `SKM_` | The visible surface, skinned (weighted) to bones; materials; LODs |
+| **Physics Asset** | `PA_` / `PHYS_` | A simple shape per important bone, linked by constraints; for collision, ragdolls and hit detection |
+| **Animation Sequence** | `A_` / `AS_` | Bone movement over time, for one skeleton |
+
+The **UE5 Mannequins** (Manny and Quinn) come with the Third Person and First Person templates and the Game Animation Sample. Hundreds of animations on Fab already target their skeleton, so building on it saves months.
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity's Humanoid **Avatar** retargets automatically between any humanoid rigs. Unreal is more explicit: animations belong to a skeleton, and the **IK Retargeter** maps chains between two **IK Rigs**. It's more setup, but works for non-humans too: a dragon or a robot can retarget as long as you map its chains.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Look inside the Mannequin
+
+<Steps title="Open the assets">
+
+1. If your project lacks the Mannequins, **Add > Add Feature or Content Pack > Third Person** adds them under `Characters/Mannequins`.
+2. Double-click `SKM_Manny`. The **Skeleton Tree** panel lists bones: `root`, `pelvis`, `spine_01` up to `head`, arms ending in `hand_r`, and extra bones such as `ik_hand_gun` used by IK.
+3. Toolbar **Character > Bones > All Hierarchy** draws the bones. Click one: its transform shows in Details.
+4. The tabs top right switch between the **Skeleton**, **Mesh**, **Animation**, **Blueprint** and **Physics** editors for this character. They're one family.
+5. Open the **Physics Asset** from the toolbar: capsules on each limb, joined by constraints. Press **Simulate** to watch it fall as a ragdoll (lesson 5-6).
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Import a character
+
+Characters come as **FBX** (still the most common), **glTF**, or USD. Free ones are on Fab, or exported from Blender.
+
+<Steps title="Import an FBX character">
+
+1. Drag the `.fbx` into a new folder `Characters/Knight`. The import dialog opens.
+2. **Skeleton**: leave **empty** to import its own skeleton. Only pick `SK_Mannequin` if the file was made for that exact skeleton (same bone names and hierarchy).
+3. Tick **Import Mesh**, **Create Physics Asset**, and **Import Animations** if it has any.
+4. Check **Import Uniform Scale**: Blender exports in metres by default, so a character may arrive 100× too small. Fix it in Blender's export settings, or set the scale here.
+5. Import. You get `SKM_Knight`, `SK_Knight`, `PA_Knight` and materials.
+
+</Steps>
+
+<Callout kind="warn" title="Facing and scale">
+After importing, drop the mesh in the level next to a Mannequin. It should face **+X** and be about 180 cm tall. If it faces +Y, that's expected (rotate it −90° in the character's mesh component, lesson 4-2). If it's tiny, re-export at the right scale rather than scaling the component, or physics and sockets will be off.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Retarget the Mannequin's animations
+
+<Steps title="IK Rigs and a Retargeter">
+
+1. Right-click `SKM_Knight` > **Create > IK Rig**. In it, select the pelvis bone and **Set Retarget Root**. Then create chains: select bones from `spine_01` to `spine_03`, right-click > **New Retarget Chain from Selected Bones**, name it `Spine`. Do the same for `Head`, `LeftArm`, `RightArm`, `LeftLeg`, `RightLeg`, `LeftHand` fingers if you want them.
+2. Recent versions can do this for you: **Auto Create Retarget Chains** recognises common humanoid skeletons. Check the result.
+3. The Mannequin already has an IK Rig (`IK_Mannequin` in the templates). Use its chain names to name yours, so chains match automatically.
+4. Right-click > **Animation > Retargeting > IK Retargeter**. **Source**: `IK_Mannequin`; **Target**: `IK_Knight`.
+5. In the retargeter, check the **retarget pose**: both should stand in the same pose (usually an A-pose or T-pose). If the knight's arms hang lower, select the target, **Edit Pose**, and rotate the upper arms to match.
+6. In the **Asset Browser** at the bottom, select the Mannequin animations you want and **Export Selected Animations**. New sequences for `SK_Knight` are created.
+
+</Steps>
+
+You can also retarget at runtime, without exporting copies: the **Retarget Pose From Mesh** node (or a **leader pose** setup) lets a Knight mesh follow an invisible Mannequin's animation. The Game Animation Sample uses this to drive many characters from one animation set.
+
+## <span class="sec-tag">Step 4</span>Sockets
+
+A **socket** is a named, offset transform attached to a bone. Weapons, hats and muzzle flashes attach to sockets, so they follow the bone exactly.
+
+<Steps title="A weapon socket">
+
+1. Open the **Skeleton** (sockets on the skeleton are shared by every mesh using it; sockets added on a mesh belong to that mesh only).
+2. Right-click `hand_r` > **Add Socket**. Name it `WeaponSocket_R`.
+3. Right-click the new socket > **Add Preview Asset** and pick your rifle mesh. Now move and rotate the socket until the grip sits in the hand. A preview of an idle animation helps.
+4. Add `Helmet` on `head` the same way.
+
+</Steps>
+
+## <span class="sec-tag">Step 5</span>Attach from C++
+
+A small component that equips an actor (a weapon) to a socket, and a modular outfit that follows the body's animation.
+
+<Code file="EquipmentComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "EquipmentComponent.generated.h"
+
+class USkeletalMeshComponent;
+class USkeletalMesh;
+
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UEquipmentComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    // Spawn an actor and attach it to a socket on the owner's character mesh. Replaces what was there.
+    UFUNCTION(BlueprintCallable, Category = "Equipment")
+    AActor* EquipToSocket(TSubclassOf<AActor> ItemClass, FName Socket);
+
+    UFUNCTION(BlueprintCallable, Category = "Equipment")
+    void Unequip(FName Socket);
+
+    // Add a clothing or armour piece that animates with the body (no physics, no own anim).
+    UFUNCTION(BlueprintCallable, Category = "Equipment")
+    USkeletalMeshComponent* AddOutfitPiece(USkeletalMesh* Piece);
+
+private:
+    UPROPERTY()
+    TMap<FName, TObjectPtr<AActor>> Equipped;
+
+    USkeletalMeshComponent* GetBodyMesh() const;
+};
+```
+</Code>
+
+<Code file="EquipmentComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "EquipmentComponent.h"
+#include "GameFramework/Character.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/World.h"
+
+USkeletalMeshComponent* UEquipmentComponent::GetBodyMesh() const
+{
+    const ACharacter* Character = Cast<ACharacter>(GetOwner());
+    return Character ? Character->GetMesh() : nullptr;
+}
+
+AActor* UEquipmentComponent::EquipToSocket(TSubclassOf<AActor> ItemClass, FName Socket)
+{
+    USkeletalMeshComponent* Body = GetBodyMesh();
+    if (!Body || !ItemClass || !Body->DoesSocketExist(Socket))
+    {
+        return nullptr;
+    }
+    Unequip(Socket);
+
+    FActorSpawnParameters Params;
+    Params.Owner = GetOwner();
+    Params.Instigator = Cast<APawn>(GetOwner());
+    AActor* Item = GetWorld()->SpawnActor<AActor>(ItemClass, Body->GetSocketTransform(Socket), Params);
+    if (Item)
+    {
+        // Snap to the socket, but keep the item's own scale.
+        Item->AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale, Socket);
+        Equipped.Add(Socket, Item);
+    }
+    return Item;
+}
+
+void UEquipmentComponent::Unequip(FName Socket)
+{
+    if (TObjectPtr<AActor>* Found = Equipped.Find(Socket))
+    {
+        if (IsValid(*Found))
+        {
+            (*Found)->Destroy();
+        }
+        Equipped.Remove(Socket);
+    }
+}
+
+USkeletalMeshComponent* UEquipmentComponent::AddOutfitPiece(USkeletalMesh* Piece)
+{
+    USkeletalMeshComponent* Body = GetBodyMesh();
+    if (!Body || !Piece)
+    {
+        return nullptr;
+    }
+    USkeletalMeshComponent* Part = NewObject<USkeletalMeshComponent>(GetOwner());
+    Part->SetSkeletalMesh(Piece);
+    Part->SetupAttachment(Body);
+    Part->RegisterComponent();
+    // Copy the body's pose every frame instead of running its own animation.
+    Part->SetLeaderPoseComponent(Body);
+    return Part;
+}
+```
+</Code>
+
+Two attachment styles, for two kinds of thing:
+
+- **Rigid items** (weapons, helmets) are separate actors or static meshes **attached to a socket**. They move with the bone but don't bend.
+- **Skinned clothing** (a jacket, armour that bends at the elbow) is another skeletal mesh on the same skeleton, set to follow the body with **leader pose**. It costs almost nothing to animate, because it copies the body's bones. That's how modular characters (swap heads, torsos and legs) are built.
+
+<BP name="BP_Hero" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Equip To Socket|Target: Equipment|Item Class: BP_Rifle|Socket: WeaponSocket_R', 'fn:Add Outfit Piece|Piece: SKM_Knight_Cape'],
+]} note="The same calls work from C++ and Blueprints. <b>DoesSocketExist</b> guards against typos in socket names." />
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Animation list empty for a new mesh | Animations belong to another skeleton | Retarget, or import the mesh onto the existing skeleton if bones match |
+| Retargeted arms twisted or crossed | Retarget poses differ | Edit the target's retarget pose to match the source |
+| Feet slide or sink after retargeting | Different leg lengths, root not set | Set the retarget root on the pelvis; check the IK goals on feet |
+| Weapon floats beside the hand | Attached to the bone, not the socket, or socket not adjusted | Attach to the socket; tweak it with a preview mesh |
+| Clothing doesn't move | Leader pose not set, or a different skeleton | `SetLeaderPoseComponent(Body)`; same skeleton |
+| Character 1 cm tall | Exported in metres | Re-export at scale 1.0 in centimetres, or fix the import scale |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Two skeletal meshes use the same skeleton. What can they share?', o:['Nothing','All animations made for that skeleton','Only materials','Only physics assets'], a:1, w:'Animations target skeletons, so meshes on one skeleton share them.'},
+  {q:'What does the IK Retargeter need?', o:['Two meshes with the same bone names','An IK Rig for the source and the target, with matching chains','A physics asset','A blend space'], a:1, w:'Chains in each IK Rig are mapped to each other.'},
+  {q:'Where should a weapon grip socket live if every character on the skeleton uses it?', o:['On one mesh','On the skeleton','On the animation','In the level'], a:1, w:'Skeleton sockets are shared by all meshes of that skeleton.'},
+  {q:'A jacket that bends with the body should be…', o:['A static mesh attached to spine_03','A skeletal mesh on the same skeleton following the body with leader pose','A decal','A separate character'], a:1, w:'Leader pose copies the bones so the jacket deforms with the body.'},
+  {q:'Which attachment rule keeps a weapon\'s own scale?', o:['KeepWorldTransform','SnapToTargetIncludingScale','SnapToTargetNotIncludingScale','KeepRelativeTransform'], a:2, w:'Snap to the socket\'s position and rotation, not its scale.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Holster
+
+When the player switches weapon, the old one should move to a socket on the back instead of disappearing.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a `Holster` socket on `spine_03`, angled across the back. Instead of `Unequip`, reattach:
+
+```cpp
+void UEquipmentComponent::MoveToSocket(FName From, FName To)
+{
+    if (TObjectPtr<AActor>* Found = Equipped.Find(From))
+    {
+        AActor* Item = *Found;
+        Item->AttachToComponent(GetBodyMesh(), FAttachmentTransformRules::SnapToTargetNotIncludingScale, To);
+        Equipped.Remove(From);
+        Equipped.Add(To, Item);
+    }
+}
+```
+
+Swapping is then two moves: hand → holster for the old, holster → hand for the new. Lesson 5-3 adds a montage so the hand reaches back, with a notify at the right frame to do the reattach.
+</details>
+
+### 2. A modular character
+
+Your knight comes in parts: head, torso, legs, all on `SK_Knight`. How do you build one character from them that animates as one?
+
+<details>
+<summary>Show a solution</summary>
+
+Make the **legs** (or an invisible full body) the character's main mesh with the Animation Blueprint. Add the head and torso as more skeletal mesh components, and set their **Leader Pose Component** to the main mesh (in C++, `SetLeaderPoseComponent`, or the Blueprint node in Construction Script). Only the leader runs animation; the rest copy it. For a character customiser, swap each part's skeletal mesh with `SetSkeletalMesh`. Recent engine versions also offer **Skeletal Mesh Merge** to combine parts into one mesh for fewer draw calls, at the cost of rebuilding when a part changes.
+</details>
+
+### 3. Diagnose the retarget
+
+After retargeting a run, your character's hands pass through its hips. What's the most likely cause and the fix?
+
+<details>
+<summary>Show a solution</summary>
+
+The two **retarget poses** differ: for example the source is in an A-pose (arms 45° down) and the target in a T-pose (arms out). The retargeter copies rotations relative to the retarget pose, so a 45° difference is added to every frame. Open the IK Retargeter, select the target, **Edit Pose**, and rotate the target's upper arms (and clavicles) until the two skeletons overlap. Re-export the animations. Checking the poses first saves re-exporting dozens of clips.
+</details>

@@ -52,4 +52,12 @@ export const VIDEOS = {
   RzsIU3TNWRs: { title: "How to Actually Save Game Data in UE5", channel: "Mighty Knight's Forge", handle: '@MightyKnightsForge', length: '', checked: '2026-12-23' },
   NhlcWX0nkzA: { title: "Unreal Engine 5: Save & Load by Using Slots", channel: "Nobody's Hero", handle: '@nobodyshero7206', length: '', checked: '2026-12-23' },
   Tajm3wrzZ_w: { title: "Getting Started with the Gameplay Ability System (GAS) in Unreal Engine 5.4", channel: "Alamar's Dev Domain", handle: '@AlamarsDevDomain', length: '', checked: '2026-12-23' },
+  "7m0GIqp1wS0": { title: "Unreal Engine 5 - Retarget animations between skeletons", channel: "LeafBranchGames", handle: '@LeafBranchGames', length: '', checked: '2026-12-23' },
+  zaUzTqAEXUs: { title: "Attach Items to Characters in UE5 (Sockets Explained)", channel: "StudioVacant", handle: '@StudioVacant', length: '', checked: '2026-12-23' },
+  WUXvq6At6pE: { title: "How to Animate Your Character in Unreal Engine 5 - Animation Blueprints and Blendspaces", channel: "Gorka Games", handle: '@GorkaGames', length: '', checked: '2026-12-23' },
+  "1mNq_VJ4bfs": { title: "Unreal Engine 5: Anim Notify & Anim Montage | C++ Tutorial", channel: "SPC Game Studios", handle: '@SPCGameStudios', length: '', checked: '2026-12-23' },
+  "-Rl6ecndCHA": { title: "How to Add Foot Placement IK in Unreal Engine 5 (Complete Guide) - Foot IK tutorial", channel: "Samar Dev", handle: '@SamarGameDev', length: '', checked: '2026-12-23' },
+  pZBDXjBEA9s: { title: "Motion Matching & Animation Blueprints First Look | Unreal Engine Tutorial", channel: "Ask A Dev", handle: '@livinfreestyle6727', length: '', checked: '2026-12-23' },
+  V6fFHS_ytWw: { title: "How to Import the New Motion Matching Animation Sample into Your Own Project in Unreal Engine 5", channel: "Gorka Games", handle: '@GorkaGames', length: '', checked: '2026-12-23' },
+  "S3TjXz-4z6I": { title: "Realistic Ragdoll Reactions with Physical Animation", channel: "LocoDev", handle: '@LocoDev', length: '', checked: '2026-12-23' },
 };

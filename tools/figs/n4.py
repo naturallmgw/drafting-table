@@ -1,0 +1,16 @@
+from svg import Fig
+f = Fig(900, 380)
+f.text(20, 28, 'Foot IK: trace down from each foot, then bend the leg to reach the ground', size=15, weight=700, mono=False)
+f.path('M40 320 H260 V270 H420 V220 H620 V170 H860', stroke='line', sw=2)
+for x in (330, 450):
+    f.line(x, 110, x, 300, stroke='acc', sw=1.2, dash='4 3'); f.text(x, 102, 'trace', size=10.5, anchor='middle', fill='acc')
+hip = (392, 160)
+f.line(hip[0], hip[1], 350, 214, stroke='i', sw=4); f.line(350, 214, 330, 270, stroke='i', sw=4)
+f.line(hip[0], hip[1], 432, 176, stroke='i', sw=4); f.line(432, 176, 450, 220, stroke='i', sw=4)
+f.circle(*hip, 6, fill='i', stroke='i')
+f.text(60, 150, 'pelvis lowered so the', size=11); f.text(60, 166, 'lower foot can reach', size=11)
+f.path('M210 158 C280 158, 340 160, 384 160', stroke='mute', arrow=True, dash='3 3')
+f.text(330, 292, 'left foot', size=10.5, anchor='middle', fill='mute'); f.text(466, 240, 'right foot', size=10.5, fill='mute')
+f.lines(560, 60, ['Control Rig (after the anim graph):', '1  trace under each foot', '2  offset = hit height − foot height', '3  lower the pelvis by the bigger drop', '4  Two Bone IK: thigh → calf → foot', '5  turn the foot to the surface normal'], size=11.5)
+f.note(640, 210, 'smooth the offsets so feet don\'t pop', size=13)
+f.save('n4-footik')
