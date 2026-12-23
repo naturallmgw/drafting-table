@@ -165,13 +165,13 @@ namespace EPathFollowingRequestResult { enum Type { Failed, AlreadyAtGoal, Reque
 struct FAIRequestID { bool IsValid() const; static const FAIRequestID CurrentRequest; };
 struct FPathFollowingResult { EPathFollowingResult::Type Code = EPathFollowingResult::Success; bool IsSuccess() const; bool IsFailure() const; bool IsInterrupted() const; };
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FAIMoveCompletedSignature, FAIRequestID, RequestID, EPathFollowingResult::Type, Result);
-struct FAIStimulus { FVector StimulusLocation, ReceiverLocation; float Strength = 1; FName Tag; bool WasSuccessfullySensed() const; bool IsActive() const; bool IsExpired() const; float GetAge() const; struct FAISenseID_Fwd* Dummy = nullptr; struct FAISenseID Type_Dummy() const; FAISenseID GetSenseID_Dummy() const; };
 struct FAISenseID { bool operator==(const FAISenseID& o) const; bool IsValid() const; };
-class UAISense : public UObject {};
+struct FAIStimulus { FAISenseID Type; FVector StimulusLocation, ReceiverLocation; float Strength = 1; FName Tag; bool WasSuccessfullySensed() const; bool IsActive() const; bool IsExpired() const; float GetAge() const; struct FAISenseID_Fwd* Dummy = nullptr; struct FAISenseID Type_Dummy() const; FAISenseID GetSenseID_Dummy() const; };
+class UAISense : public UObject { public: template <typename T> static FAISenseID GetSenseID(); };
 class UAISense_Sight : public UAISense {}; class UAISense_Hearing : public UAISense { public: static void ReportNoiseEvent(UObject* W, FVector L, float Loudness = 1.f, AActor* Instigator = nullptr, float MaxRange = 0.f, FName Tag = NAME_None); };
 class UAISense_Damage : public UAISense { public: static void ReportDamageEvent(UObject* W, AActor* Damaged, AActor* Instigator, float Amount, FVector EventLoc, FVector HitLoc, FName Tag = NAME_None); };
 class UAISense_Team : public UAISense {}; class UAISense_Touch : public UAISense {};
-class UAISenseConfig : public UObject { public: void SetMaxAge(float A); };
+class UAISenseConfig : public UObject { public: void SetMaxAge(float A); TSubclassOf<UAISense> GetSenseImplementation() const; };
 struct FAISenseAffiliationFilter { bool bDetectEnemies = true, bDetectNeutrals = false, bDetectFriendlies = false; };
 class UAISenseConfig_Sight : public UAISenseConfig { public: float SightRadius = 3000, LoseSightRadius = 3500, PeripheralVisionAngleDegrees = 90, AutoSuccessRangeFromLastSeenLocation = -1, PointOfViewBackwardOffset = 0, NearClippingRadius = 0; FAISenseAffiliationFilter DetectionByAffiliation; };
 class UAISenseConfig_Hearing : public UAISenseConfig { public: float HearingRange = 3000; FAISenseAffiliationFilter DetectionByAffiliation; };
@@ -195,7 +195,8 @@ public:
 };
 class UBehaviorTree : public UObject { public: TObjectPtr<UBlackboardData> BlackboardAsset; };
 class UBrainComponent : public UActorComponent { public: void StopLogic(const FString& Reason); void RestartLogic(); void PauseLogic(const FString& Reason); };
-class UBehaviorTreeComponent : public UBrainComponent { public: AActor* GetOwner_Dummy() const; void StartTree(UBehaviorTree& T); };
+class AAIController;
+class UBehaviorTreeComponent : public UBrainComponent { public: AActor* GetOwner_Dummy() const; void StartTree(UBehaviorTree& T); AAIController* GetAIOwner() const; UBlackboardComponent* GetBlackboardComponent() const; };
 class UPathFollowingComponent : public UActorComponent { public: int GetStatus() const; };
 struct FAIMoveRequest { FAIMoveRequest() {} FAIMoveRequest(const AActor* G); FAIMoveRequest(const FVector& G); void SetAcceptanceRadius(float R); void SetUsePathfinding(bool b); void SetAllowPartialPath(bool b); void SetCanStrafe(bool b); void SetReachTestIncludesAgentRadius(bool b); };
 class AAIController : public AController {
@@ -219,8 +220,9 @@ class UNavigationSystemV1 : public UObject { public: static UNavigationSystemV1*
 class UAIBlueprintHelperLibrary : public UObject { public: static void SimpleMoveToActor(AController* C, const AActor* G); static void SimpleMoveToLocation(AController* C, const FVector& G); static UBlackboardComponent* GetBlackboard(AActor* A); static AAIController* GetAIController(AActor* A); };
 // Behavior tree nodes
 namespace EBTNodeResult { enum Type { Succeeded, Failed, Aborted, InProgress }; }
-struct FBlackboardKeySelector { FName SelectedKeyName; void AddObjectFilter(UObject* Owner, FName Prop, TSubclassOf<UObject> C); void AddVectorFilter(UObject* Owner, FName Prop); void AddBoolFilter(UObject* Owner, FName Prop); void ResolveSelectedKey(const UBlackboardData& D); };
-class UBTNode : public UObject { public: FString NodeName; bool bCreateNodeInstance = false; virtual FString GetStaticDescription() const; virtual void InitializeFromAsset(UBehaviorTree& A); UBlackboardData* GetBlackboardAsset() const; };
+struct FBlackboardKeySelector { FName SelectedKeyName; void AddObjectFilter(UObject* Owner, FName Prop, TSubclassOf<UObject> C); void AddVectorFilter(UObject* Owner, FName Prop); void AddBoolFilter(UObject* Owner, FName Prop); void AddIntFilter(UObject* Owner, FName Prop); void ResolveSelectedKey(const UBlackboardData& D); };
+#define INIT_TASK_NODE_NOTIFY_FLAGS() do {} while (0)
+class UBTNode : public UObject { public: template <typename T> T* CastInstanceNodeMemory(uint8* M) const { return reinterpret_cast<T*>(M); } FString NodeName; bool bCreateNodeInstance = false; virtual FString GetStaticDescription() const; virtual void InitializeFromAsset(UBehaviorTree& A); UBlackboardData* GetBlackboardAsset() const; };
 class UBTTaskNode : public UBTNode { public: virtual EBTNodeResult::Type ExecuteTask(UBehaviorTreeComponent& C, uint8* Mem); virtual EBTNodeResult::Type AbortTask(UBehaviorTreeComponent& C, uint8* Mem); virtual void TickTask(UBehaviorTreeComponent& C, uint8* Mem, float dt); virtual void OnTaskFinished(UBehaviorTreeComponent& C, uint8* Mem, EBTNodeResult::Type R); void FinishLatentTask(UBehaviorTreeComponent& C, EBTNodeResult::Type R) const; bool bNotifyTick = false; bool bNotifyTaskFinished = false; virtual uint16 GetInstanceMemorySize() const; };
 class UBTTask_BlackboardBase : public UBTTaskNode { public: FBlackboardKeySelector BlackboardKey; FName GetSelectedBlackboardKey() const; };
 class UBTDecorator : public UBTNode { public: virtual bool CalculateRawConditionValue(UBehaviorTreeComponent& C, uint8* Mem) const; int FlowAbortMode = 0; };
@@ -229,24 +231,30 @@ class UBTService_BlackboardBase : public UBTService { public: FBlackboardKeySele
 // EQS
 class UEnvQuery : public UObject {};
 namespace EEnvQueryRunMode { enum Type { SingleResult, RandomBest5Pct, RandomBest25Pct, AllMatching }; }
-struct FEnvQueryResult { bool IsSuccessful() const; FVector GetItemAsLocation(int32 I) const; AActor* GetItemAsActor(int32 I) const; int32 Items_Num() const; };
+struct FEnvQueryItem { float Score = 0; };
+struct FEnvQueryResult { TArray<FEnvQueryItem> Items; float GetItemScore(int32 I) const; bool IsSuccessful() const; FVector GetItemAsLocation(int32 I) const; AActor* GetItemAsActor(int32 I) const; int32 Items_Num() const; };
 class UEnvQueryInstanceBlueprintWrapper : public UObject { public: TArray<FVector> GetResultsAsLocations() const; TArray<AActor*> GetResultsAsActors() const; TMulticastDelegate<void(UEnvQueryInstanceBlueprintWrapper*, int)> OnQueryFinishedEvent_Native; };
+using FQueryFinishedSignature = TDelegate<void(TSharedPtr<FEnvQueryResult>)>;
 struct FEnvQueryRequest { FEnvQueryRequest(const UEnvQuery* Q, UObject* Owner); FEnvQueryRequest& SetFloatParam(FName N, float V); int32 Execute(EEnvQueryRunMode::Type M, TDelegate<void(TSharedPtr<FEnvQueryResult>)> D); };
 class UEnvQueryContext : public UObject { public: virtual void ProvideContext(struct FEnvQueryInstance& I, struct FEnvQueryContextData& D) const; };
-struct FEnvQueryInstance { UObject* Owner_Dummy = nullptr; };
+struct FEnvQueryInstance { TWeakObjectPtr<UObject> Owner; };
 struct FEnvQueryContextData {};
 class UEnvQueryItemType_Actor { public: static void SetContextHelper(FEnvQueryContextData& D, const AActor* A); static void SetContextHelper(FEnvQueryContextData& D, const TArray<AActor*>& A); };
 class UEnvQueryItemType_Point { public: static void SetContextHelper(FEnvQueryContextData& D, const FVector& P); };
 // StateTree
 namespace EStateTreeRunStatus_ { }
 enum class EStateTreeRunStatus : uint8 { Running, Stopped, Succeeded, Failed, Unset };
-struct FStateTreeExecutionContext { UObject* GetOwner() const; template <typename T> T& GetInstanceData(const void* Node) const; UWorld* GetWorld() const; };
+struct FStateTreeExecutionContext { UObject* GetOwner() const; template <typename TNode> typename TNode::FInstanceDataType& GetInstanceData(const TNode& Node) const; UWorld* GetWorld() const; };
 struct FStateTreeTransitionResult {};
-struct FStateTreeTaskCommonBase { virtual ~FStateTreeTaskCommonBase() {} };
-struct FStateTreeTaskBase : FStateTreeTaskCommonBase { virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& C, const FStateTreeTransitionResult& T) const; virtual void ExitState(FStateTreeExecutionContext& C, const FStateTreeTransitionResult& T) const; virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& C, const float dt) const; };
-struct FStateTreeConditionBase { virtual ~FStateTreeConditionBase() {} virtual bool TestCondition(FStateTreeExecutionContext& C) const; };
-struct FStateTreeEvaluatorBase { virtual ~FStateTreeEvaluatorBase() {} virtual void Tick(FStateTreeExecutionContext& C, const float dt) const; };
+struct FStateTreeNodeBase { virtual ~FStateTreeNodeBase() {} virtual const UStruct* GetInstanceDataType() const; };
+struct FStateTreeTaskBase : FStateTreeNodeBase { virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& C, const FStateTreeTransitionResult& T) const; virtual void ExitState(FStateTreeExecutionContext& C, const FStateTreeTransitionResult& T) const; virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& C, const float dt) const; };
+struct FStateTreeTaskCommonBase : FStateTreeTaskBase {};
+struct FStateTreeConditionBase : FStateTreeNodeBase { virtual bool TestCondition(FStateTreeExecutionContext& C) const; };
+struct FStateTreeConditionCommonBase : FStateTreeConditionBase {};
+struct FStateTreeEvaluatorBase : FStateTreeNodeBase { virtual void TreeStart(FStateTreeExecutionContext& C) const; virtual void Tick(FStateTreeExecutionContext& C, const float dt) const; };
+struct FStateTreeEvaluatorCommonBase : FStateTreeEvaluatorBase {};
 class UStateTreeComponent : public UBrainComponent { public: void SendStateTreeEvent(const FGameplayTag& T); };
+class UStateTreeAIComponent : public UStateTreeComponent {};
 class UStateTreeTaskBlueprintBase : public UObject { public: virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& C, const FStateTreeTransitionResult& T); void FinishTask(bool bSucceeded = true); };
 class USmartObjectComponent : public USceneComponent {};
 

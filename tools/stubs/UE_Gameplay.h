@@ -45,10 +45,11 @@ class UEnhancedInputUserSettings : public UObject { public: void ApplySettings()
 
 // ---------- pawns, controllers and characters ----------
 class UPawnMovementComponent;
+enum class EAutoPossessAI : uint8 { Disabled, PlacedInWorld, Spawned, PlacedInWorldOrSpawned };
 class APawn : public AActor {
 public:
     bool bUseControllerRotationPitch = false, bUseControllerRotationYaw = false, bUseControllerRotationRoll = false;
-    TSubclassOf<AController> AIControllerClass; int AutoPossessAI = 0; int AutoPossessPlayer = 0;
+    TSubclassOf<AController> AIControllerClass; EAutoPossessAI AutoPossessAI = EAutoPossessAI::PlacedInWorld; int AutoPossessPlayer = 0;
     virtual void SetupPlayerInputComponent(UInputComponent* Input); virtual void PossessedBy(AController* C); virtual void UnPossessed(); virtual void OnRep_PlayerState(); virtual void OnRep_Controller(); virtual void NotifyControllerChanged(); virtual void PawnClientRestart(); virtual void Restart();
     AController* GetController() const; template <typename T> T* GetController() const; APlayerState* GetPlayerState() const; template <typename T> T* GetPlayerState() const;
     bool IsLocallyControlled() const; bool IsPlayerControlled() const; bool IsBotControlled() const;
@@ -68,7 +69,7 @@ struct FFindFloorResult { bool bBlockingHit = false; bool bWalkableFloor = false
 class UCharacterMovementComponent : public UPawnMovementComponent {
 public:
     float MaxWalkSpeed = 600, MaxWalkSpeedCrouched = 300, MaxAcceleration = 2048, BrakingDecelerationWalking = 2048, BrakingDecelerationFalling = 0, BrakingFrictionFactor = 2, GroundFriction = 8, JumpZVelocity = 420, AirControl = 0.05f, GravityScale = 1, MaxStepHeight = 45, MaxFlySpeed = 600, MaxSwimSpeed = 300, MaxCustomMovementSpeed = 600, Mass = 100, BrakingFriction = 0, CrouchedHalfHeight = 40, FallingLateralFriction = 0;
-    FRotator RotationRate; bool bOrientRotationToMovement = false; bool bUseControllerDesiredRotation = false; bool bUseSeparateBrakingFriction = false; bool bCanWalkOffLedgesWhenCrouching = false; bool bRequestedMoveUseAcceleration = true; bool bWantsToCrouch = false; bool bIgnoreBaseRotation = false;
+    FRotator RotationRate; bool bOrientRotationToMovement = false; bool bUseControllerDesiredRotation = false; bool bUseSeparateBrakingFriction = false; bool bCanWalkOffLedgesWhenCrouching = false; bool bRequestedMoveUseAcceleration = true; bool bWantsToCrouch = false; bool bIgnoreBaseRotation = false; bool bUseRVOAvoidance = false; float AvoidanceConsiderationRadius = 500; void SetAvoidanceEnabled(bool b);
     EMovementMode MovementMode = MOVE_Walking; uint8 CustomMovementMode = 0;
     void SetMovementMode(EMovementMode M, uint8 Custom = 0); void SetWalkableFloorAngle(float A); float GetWalkableFloorAngle() const; FVector GetCurrentAcceleration() const; float GetMaxSpeed() const;
     void AddImpulse(FVector I, bool bVelChange = false); void Launch_Dummy(); bool IsWalking() const; FFindFloorResult CurrentFloor; float GetGravityZ() const; void DisableMovement(); void SetJumpAllowed(bool b);

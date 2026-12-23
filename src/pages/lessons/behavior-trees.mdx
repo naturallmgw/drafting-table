@@ -1,0 +1,413 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Behavior Trees and Blackboards"
+sheet: i
+module: i2
+meta: about 2½ hours · after lesson 6-1 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "A Behavior Tree is a flowchart of priorities: chase if you can see the player, otherwise search where you last saw them, otherwise patrol. The Blackboard is its memory. You'll build both, learn how selectors, sequences, decorators and services work together, make higher priorities interrupt lower ones the moment something changes, and write your own task, a latent task with per-guard memory, and a sight service in C++."
+video: PVt6WlthSvo
+videoNote: "A complete walk-through of making a Behavior Tree with a Blackboard in the editor. This lesson builds a patrol, chase and search guard and writes its nodes in C++."
+buildsOn:
+  - navigation
+next:
+  href: lessons/ai-perception/
+  label: "Next: AI Perception"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Priorities, left to right
+
+<Fig name="i2-behaviortree" wide caption="The <b>Selector</b> tries its children left to right and runs the first that can. <b>Chase</b> is guarded by a <b>decorator</b> (only if TargetActor is set) that aborts lower branches the moment it becomes true. <b>Search</b> runs when the guard has a last known location. Otherwise, <b>Patrol</b>. A <b>service</b> keeps the blackboard up to date while its branch runs." />
+
+| Node | Does | Example |
+|---|---|---|
+| **Selector** | Runs children left to right until one **succeeds** | "Chase, or search, or patrol" |
+| **Sequence** | Runs children left to right until one **fails** | "Find waypoint, move there, wait" |
+| **Task** (leaf) | Does something; succeeds, fails, or stays **in progress** | Move To, Wait, Attack |
+| **Decorator** | A condition on a node; can **abort** running branches when it changes | "Blackboard: TargetActor is set" |
+| **Service** | Runs every N seconds while its branch is active; updates the blackboard | "Check if I can see the player" |
+| **Blackboard** | Named keys (Object, Vector, Bool, Int, Enum…) the tree reads and writes | `TargetActor`, `LastKnownLocation` |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity has no built-in behaviour tree (Unity Behavior is a newer package, and many teams use Behavior Designer or NodeCanvas). Unreal's is built in, event-driven and debuggable while the game runs.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>The Blackboard
+
+<Steps title="BB_Guard">
+
+1. Right-click > **Artificial Intelligence > Blackboard**, name it `BB_Guard`.
+2. Add keys: `TargetActor` (Object, base class **Actor**), `LastKnownLocation` (Vector), `PatrolLocation` (Vector), `PatrolIndex` (Int).
+3. Right-click > **Artificial Intelligence > Behavior Tree**, name it `BT_Guard`, and set its **Blackboard Asset** to `BB_Guard`.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Nodes in C++
+
+Four nodes: a task that picks the next waypoint, a task that clears a key, a **latent** task that looks around for a few seconds, and a **service** that checks whether the guard can see the player.
+
+<Code file="GuardBTNodes.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "BehaviorTree/Tasks/BTTask_BlackboardBase.h"
+#include "BehaviorTree/BTService.h"
+#include "GuardBTNodes.generated.h"
+
+// Writes the next patrol point into the selected Vector key, and advances an Int key.
+UCLASS(meta = (DisplayName = "Find Next Waypoint"))
+class MYGAME_API UBTTask_FindNextWaypoint : public UBTTask_BlackboardBase
+{
+    GENERATED_BODY()
+
+public:
+    UBTTask_FindNextWaypoint();
+    virtual EBTNodeResult::Type ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory) override;
+
+protected:
+    UPROPERTY(EditAnywhere, Category = "Blackboard")
+    FBlackboardKeySelector IndexKey;
+};
+
+// Clears any key. Used to forget LastKnownLocation after searching.
+UCLASS(meta = (DisplayName = "Clear Key"))
+class MYGAME_API UBTTask_ClearKey : public UBTTask_BlackboardBase
+{
+    GENERATED_BODY()
+
+public:
+    virtual EBTNodeResult::Type ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory) override;
+};
+
+// Turns the pawn left and right for a while. Latent: stays InProgress across frames.
+UCLASS(meta = (DisplayName = "Look Around"))
+class MYGAME_API UBTTask_LookAround : public UBTTaskNode
+{
+    GENERATED_BODY()
+
+public:
+    UBTTask_LookAround();
+    virtual EBTNodeResult::Type ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory) override;
+    virtual void TickTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, float DeltaSeconds) override;
+    virtual uint16 GetInstanceMemorySize() const override;
+
+protected:
+    UPROPERTY(EditAnywhere, Category = "Look") float Duration = 3.f;
+    UPROPERTY(EditAnywhere, Category = "Look") float SweepDegrees = 70.f;
+    UPROPERTY(EditAnywhere, Category = "Look") float SweepSpeed = 1.5f;
+
+private:
+    // One of these per guard running the tree. Node objects themselves are shared!
+    struct FLookAroundMemory
+    {
+        float Elapsed = 0.f;
+        float StartYaw = 0.f;
+    };
+};
+
+// Every Interval seconds: can I see the player? Writes TargetActor and LastKnownLocation.
+UCLASS(meta = (DisplayName = "Can See Player"))
+class MYGAME_API UBTService_CanSeePlayer : public UBTService
+{
+    GENERATED_BODY()
+
+public:
+    UBTService_CanSeePlayer();
+
+protected:
+    virtual void TickNode(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, float DeltaSeconds) override;
+
+    UPROPERTY(EditAnywhere, Category = "Blackboard") FBlackboardKeySelector TargetKey;
+    UPROPERTY(EditAnywhere, Category = "Blackboard") FBlackboardKeySelector LastKnownKey;
+    UPROPERTY(EditAnywhere, Category = "Sight") float SightRange = 1500.f;
+    // Half-angle of the view cone, in degrees.
+    UPROPERTY(EditAnywhere, Category = "Sight") float HalfAngle = 50.f;
+};
+```
+</Code>
+
+<Code file="GuardBTNodes.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GuardBTNodes.h"
+#include "GuardCharacter.h"
+#include "AIController.h"
+#include "BehaviorTree/BlackboardComponent.h"
+#include "BehaviorTree/BehaviorTreeComponent.h"
+#include "Kismet/GameplayStatics.h"
+
+UBTTask_FindNextWaypoint::UBTTask_FindNextWaypoint()
+{
+    NodeName = "Find Next Waypoint";
+    // Only let designers pick keys of the right type in the editor.
+    BlackboardKey.AddVectorFilter(this, GET_MEMBER_NAME_CHECKED(UBTTask_FindNextWaypoint, BlackboardKey));
+    IndexKey.AddIntFilter(this, GET_MEMBER_NAME_CHECKED(UBTTask_FindNextWaypoint, IndexKey));
+}
+
+EBTNodeResult::Type UBTTask_FindNextWaypoint::ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory)
+{
+    const AAIController* AI = OwnerComp.GetAIOwner();
+    const AGuardCharacter* Guard = AI ? Cast<AGuardCharacter>(AI->GetPawn()) : nullptr;
+    UBlackboardComponent* BB = OwnerComp.GetBlackboardComponent();
+    if (!Guard || !BB || Guard->PatrolPoints.Num() == 0)
+    {
+        return EBTNodeResult::Failed;
+    }
+    const int32 Num = Guard->PatrolPoints.Num();
+    const int32 Index = FMath::Clamp(BB->GetValueAsInt(IndexKey.SelectedKeyName), 0, Num - 1);
+    const AActor* Point = Guard->PatrolPoints[Index];
+    if (!Point)
+    {
+        return EBTNodeResult::Failed;
+    }
+    BB->SetValueAsVector(GetSelectedBlackboardKey(), Point->GetActorLocation());
+    BB->SetValueAsInt(IndexKey.SelectedKeyName, (Index + 1) % Num);
+    return EBTNodeResult::Succeeded;
+}
+
+EBTNodeResult::Type UBTTask_ClearKey::ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory)
+{
+    if (UBlackboardComponent* BB = OwnerComp.GetBlackboardComponent())
+    {
+        BB->ClearValue(GetSelectedBlackboardKey());
+        return EBTNodeResult::Succeeded;
+    }
+    return EBTNodeResult::Failed;
+}
+
+UBTTask_LookAround::UBTTask_LookAround()
+{
+    NodeName = "Look Around";
+    INIT_TASK_NODE_NOTIFY_FLAGS();
+    bNotifyTick = true;   // we want TickTask while InProgress
+}
+
+uint16 UBTTask_LookAround::GetInstanceMemorySize() const
+{
+    return sizeof(FLookAroundMemory);
+}
+
+EBTNodeResult::Type UBTTask_LookAround::ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory)
+{
+    const AAIController* AI = OwnerComp.GetAIOwner();
+    const APawn* Pawn = AI ? AI->GetPawn() : nullptr;
+    if (!Pawn)
+    {
+        return EBTNodeResult::Failed;
+    }
+    FLookAroundMemory* Mem = CastInstanceNodeMemory<FLookAroundMemory>(NodeMemory);
+    Mem->Elapsed = 0.f;
+    Mem->StartYaw = Pawn->GetActorRotation().Yaw;
+    return EBTNodeResult::InProgress;   // TickTask finishes it later
+}
+
+void UBTTask_LookAround::TickTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, float DeltaSeconds)
+{
+    FLookAroundMemory* Mem = CastInstanceNodeMemory<FLookAroundMemory>(NodeMemory);
+    const AAIController* AI = OwnerComp.GetAIOwner();
+    APawn* Pawn = AI ? AI->GetPawn() : nullptr;
+    if (!Pawn)
+    {
+        FinishLatentTask(OwnerComp, EBTNodeResult::Failed);
+        return;
+    }
+    Mem->Elapsed += DeltaSeconds;
+    const float Yaw = Mem->StartYaw + FMath::Sin(Mem->Elapsed * SweepSpeed) * SweepDegrees;
+    Pawn->SetActorRotation(FRotator(0.f, Yaw, 0.f));
+
+    if (Mem->Elapsed >= Duration)
+    {
+        FinishLatentTask(OwnerComp, EBTNodeResult::Succeeded);
+    }
+}
+
+UBTService_CanSeePlayer::UBTService_CanSeePlayer()
+{
+    NodeName = "Can See Player";
+    Interval = 0.25f;
+    RandomDeviation = 0.05f;   // spread guards' checks over different frames
+    TargetKey.AddObjectFilter(this, GET_MEMBER_NAME_CHECKED(UBTService_CanSeePlayer, TargetKey), AActor::StaticClass());
+    LastKnownKey.AddVectorFilter(this, GET_MEMBER_NAME_CHECKED(UBTService_CanSeePlayer, LastKnownKey));
+}
+
+void UBTService_CanSeePlayer::TickNode(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, float DeltaSeconds)
+{
+    Super::TickNode(OwnerComp, NodeMemory, DeltaSeconds);
+    AAIController* AI = OwnerComp.GetAIOwner();
+    const APawn* Self = AI ? AI->GetPawn() : nullptr;
+    APawn* Player = UGameplayStatics::GetPlayerPawn(&OwnerComp, 0);
+    UBlackboardComponent* BB = OwnerComp.GetBlackboardComponent();
+    if (!Self || !Player || !BB)
+    {
+        return;
+    }
+
+    const FVector ToPlayer = Player->GetActorLocation() - Self->GetActorLocation();
+    const bool bInRange = ToPlayer.Size() <= SightRange;
+    const float CosHalf = FMath::Cos(FMath::DegreesToRadians(HalfAngle));
+    const bool bInCone = FVector::DotProduct(Self->GetActorForwardVector(), ToPlayer.GetSafeNormal()) >= CosHalf;
+    const bool bSeen = bInRange && bInCone && AI->LineOfSightTo(Player);
+
+    if (bSeen)
+    {
+        BB->SetValueAsObject(TargetKey.SelectedKeyName, Player);
+        BB->SetValueAsVector(LastKnownKey.SelectedKeyName, Player->GetActorLocation());
+    }
+    else if (BB->GetValueAsObject(TargetKey.SelectedKeyName))
+    {
+        // Lost sight: forget the target, keep where we last saw it.
+        BB->ClearValue(TargetKey.SelectedKeyName);
+    }
+}
+```
+</Code>
+
+Three things that trip people up:
+
+- **Nodes are shared.** One `UBTTask_LookAround` object serves every guard running `BT_Guard`. Anything that changes per guard (how long it has been looking) must live in **node memory**, sized by `GetInstanceMemorySize` and read with `CastInstanceNodeMemory`. Store it in a member variable and two guards will overwrite each other.
+- **Latent tasks** return `InProgress`, then call `FinishLatentTask` later. A task that returns `InProgress` and never finishes blocks its branch forever.
+- **Key filters** in the constructor make the editor only offer keys of the right type, so a designer can't pick an Int where a Vector is needed.
+
+## <span class="sec-tag">Step 3</span>A controller that runs the tree
+
+<Code file="GuardBTController.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "AIController.h"
+#include "GuardBTController.generated.h"
+
+class UBehaviorTree;
+
+UCLASS()
+class MYGAME_API AGuardBTController : public AAIController
+{
+    GENERATED_BODY()
+
+protected:
+    virtual void OnPossess(APawn* InPawn) override;
+
+    UPROPERTY(EditDefaultsOnly, Category = "AI")
+    TObjectPtr<UBehaviorTree> BehaviorTree;
+};
+```
+</Code>
+
+<Code file="GuardBTController.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GuardBTController.h"
+#include "BehaviorTree/BehaviorTree.h"
+#include "BehaviorTree/BlackboardComponent.h"
+
+void AGuardBTController::OnPossess(APawn* InPawn)
+{
+    Super::OnPossess(InPawn);
+    if (BehaviorTree)
+    {
+        // Also creates the Blackboard from the tree's Blackboard Asset.
+        RunBehaviorTree(BehaviorTree);
+        if (UBlackboardComponent* BB = GetBlackboardComponent())
+        {
+            BB->SetValueAsInt("PatrolIndex", 0);
+        }
+    }
+}
+```
+</Code>
+
+Add `"GameplayTasks"` to `Build.cs` too (Behavior Trees use it), next to `"AIModule"`.
+
+## <span class="sec-tag">Step 4</span>Assemble the tree
+
+<Steps title="BT_Guard">
+
+1. Build. Create `BP_GuardBTController` from `GuardBTController` and set **Behavior Tree** to `BT_Guard`. On `BP_Guard`, set **AI Controller Class** to it.
+2. Open `BT_Guard`. From **ROOT**, add a **Selector**. Right-click it > **Add Service > Can See Player**; set its keys to `TargetActor` and `LastKnownLocation`.
+3. Under the selector, add three **Sequences**, left to right: Chase, Search, Patrol.
+4. **Chase**: right-click > **Add Decorator > Blackboard**, key `TargetActor`, **Is Set**, **Observer aborts: Lower Priority**. Children: **Move To** (key `TargetActor`, acceptance 150).
+5. **Search**: decorator **Blackboard**, `LastKnownLocation` **Is Set**, **Observer aborts: Lower Priority**. Children: **Move To** `LastKnownLocation`, **Look Around**, **Clear Key** (`LastKnownLocation`).
+6. **Patrol**: **Find Next Waypoint** (`PatrolLocation`, index key `PatrolIndex`), **Move To** `PatrolLocation`, **Wait** 2 s.
+7. Play. Walk in front of the guard: it chases. Break line of sight: it goes to where it last saw you, looks around, then goes back to patrolling.
+
+</Steps>
+
+<BP name="BT_Guard" graph="Behavior Tree (as a list)" rows={[
+  ['ev:ROOT', 'fn:Selector|service: Can See Player'],
+  ['fn:Chase|if TargetActor Is Set|aborts Lower Priority', 'fn:Move To|TargetActor'],
+  ['fn:Search|if LastKnownLocation Is Set|aborts Lower Priority', 'fn:Move To|LastKnownLocation', 'fn:Look Around|3 s', 'fn:Clear Key|LastKnownLocation'],
+  ['fn:Patrol', 'fn:Find Next Waypoint', 'fn:Move To|PatrolLocation', 'fn:Wait|2 s'],
+]} note="Each row is one branch, highest priority first. <b>Observer aborts: Lower Priority</b> is what makes the guard drop its patrol the moment it sees you." />
+
+<Callout kind="tip" title="Debug while playing">
+With the game running, open `BT_Guard` and pick the guard in the debug dropdown. Active nodes glow, the Blackboard panel shows live values, and you can step. The **Gameplay Debugger** (<kbd>'</kbd> apostrophe in play) shows the same in the viewport, plus the path.
+</Callout>
+
+## <span class="sec-tag">Aborts</span>Which branch stops, and when
+
+| Observer aborts | When the decorator's result changes… |
+|---|---|
+| **None** | Nothing happens until the tree re-evaluates on its own |
+| **Self** | If this branch is running and the condition becomes false, stop it |
+| **Lower Priority** | If a branch to the right is running and this becomes true, stop that and run this |
+| **Both** | Self and Lower Priority |
+
+Chase uses **Lower Priority**: seeing you interrupts Search and Patrol. It could also use **Both** so it stops chasing at once when the target is cleared.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Tree never starts | No AI controller running it, or no Blackboard asset on the tree | `RunBehaviorTree` in `OnPossess`; set the Blackboard Asset |
+| Guard keeps patrolling while seen | Decorator without abort | **Observer aborts: Lower Priority** |
+| Two guards' look-around timers interfere | Per-guard data stored in a member variable | Use node memory |
+| Branch stuck forever | Latent task never calls `FinishLatentTask` | Finish on every path, and implement `AbortTask` if needed |
+| Key dropdown empty in the editor | Filter type doesn't match any key | Check key types in `BB_Guard` |
+| Move To fails instantly | Target location off the navmesh | Project it to the navmesh, check with <kbd>P</kbd> |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'A Selector runs its children until one…', o:['Fails','Succeeds','Is in progress','Is aborted'], a:1, w:'Selectors stop at the first success; Sequences stop at the first failure.'},
+  {q:'What is a service for?', o:['Ending the tree','Running periodically while its branch is active, usually updating the blackboard','Storing keys','Moving the pawn'], a:1, w:'Services tick on an interval while relevant.'},
+  {q:'Why does Look Around keep its timer in node memory?', o:['It\'s faster','The task object is shared by every AI running the tree','Unreal requires all data there','For saving games'], a:1, w:'Per-instance data must not live on the shared node.'},
+  {q:'Patrol is running when the guard sees the player. What makes it switch at once?', o:['A Wait node','The Chase decorator with Observer aborts: Lower Priority','The service interval','Nothing'], a:1, w:'Lower-priority abort interrupts branches to the right.'},
+  {q:'A latent task returns InProgress. What must happen next?', o:['Nothing','It must call FinishLatentTask when done','The tree restarts it','It is aborted after a second'], a:1, w:'Otherwise the branch never finishes.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Run when close
+
+The guard should walk while searching and run while chasing.
+
+<details>
+<summary>Show a solution</summary>
+
+Write a tiny task `UBTTask_SetSpeed` with a `float Speed` property: in `ExecuteTask`, cast the pawn to `ACharacter` and set `GetCharacterMovement()->MaxWalkSpeed = Speed`, return `Succeeded`. Put **Set Speed 500** first in Chase and **Set Speed 200** first in Search and Patrol. Because nodes are shared but `Speed` is a property set per node in the editor (not changed at runtime), it can stay a member. Pair this with the gait idea from lesson 5-5 if you use motion matching.
+</details>
+
+### 2. A Blueprint task
+
+Write the "Clear Key" task as a Blueprint instead of C++, and compare.
+
+<details>
+<summary>Show a solution</summary>
+
+Right-click > **Blueprint Class > BTTask_BlueprintBase**, name it `BTT_ClearKey`. Add a variable `Key` of type **Blackboard Key Selector**, **Instance Editable**. Override **Receive Execute AI**: **Clear Blackboard Value** (Key) → **Finish Execute** (Success ticked). Blueprint tasks are quicker to make and fine for most logic; they're instanced per AI automatically, so member variables are safe there. C++ tasks are faster and better for things that run often, such as services ticking for fifty guards.
+</details>
+
+### 3. Hearing a noise
+
+Add a third reason to leave patrol: a noise. Which keys, branches and aborts do you need?
+
+<details>
+<summary>Show a solution</summary>
+
+Add a `NoiseLocation` Vector key. Add a branch **Investigate** between Search and Patrol: decorator `NoiseLocation` **Is Set**, aborts **Lower Priority**; children **Move To** `NoiseLocation`, **Look Around**, **Clear Key** `NoiseLocation`. Something must set the key: next lesson's AI Perception hearing sense does it from the controller. Order matters: seeing beats hearing, hearing beats patrolling, so the branches go Chase, Search, Investigate, Patrol.
+</details>

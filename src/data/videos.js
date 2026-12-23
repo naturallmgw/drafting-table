@@ -60,4 +60,13 @@ export const VIDEOS = {
   pZBDXjBEA9s: { title: "Motion Matching & Animation Blueprints First Look | Unreal Engine Tutorial", channel: "Ask A Dev", handle: '@livinfreestyle6727', length: '', checked: '2026-12-23' },
   V6fFHS_ytWw: { title: "How to Import the New Motion Matching Animation Sample into Your Own Project in Unreal Engine 5", channel: "Gorka Games", handle: '@GorkaGames', length: '', checked: '2026-12-23' },
   "S3TjXz-4z6I": { title: "Realistic Ragdoll Reactions with Physical Animation", channel: "LocoDev", handle: '@LocoDev', length: '', checked: '2026-12-23' },
+  RSCWMXY2UK4: { title: "How To Make An AI NPC Navigate Your Level - Unreal Engine 5 Tutorial", channel: "Pitchfork Academy", handle: '@PitchforkAcademy', length: '', checked: '2026-12-23' },
+  PVt6WlthSvo: { title: "How to Make A Behavior Tree in Unreal Engine 5 Tutorial ( Complete Guide )", channel: "Unreal University", handle: '', length: '', checked: '2026-12-23' },
+  bx7taRBjJgM: { title: "Unreal Engine 5 Tutorial - AI Part 3: Perception System", channel: "Ryan Laley", handle: '', length: '', checked: '2026-12-23' },
+  OytuX_swh8M: { title: "Unreal Engine 5 Tutorial - AI Part 5: Hearing Perception", channel: "Ryan Laley", handle: '', length: '', checked: '2026-12-23' },
+  PDPN18II6nI: { title: "Unreal Engine 5 AI Tutorial - Understanding EQS", channel: "Artofficial Entertainment", handle: '', length: '', checked: '2026-12-23' },
+  q8aOl5TIho0: { title: "State Tree Complete Introduction Course - BEGINNER FRIENDLY", channel: "Anti-Hero Game Studio", handle: '', length: '', checked: '2026-12-23' },
+  "0iRcG55c2Tw": { title: "Complete Guide to Unreal Engine State Trees | C++ AI, Evaluators & Tasks", channel: "Unreal Builder Studio", handle: '', length: '', checked: '2026-12-23' },
+  UN6QbRnOPXc: { title: "Unreal Engine 5 Tutorial - AI Part 14: AI Using Cover", channel: "Ryan Laley", handle: '', length: '', checked: '2026-12-23' },
+  RoiWZPNowPA: { title: "Enemy AI Shooting and Combat Behavior Tree in Unreal Engine", channel: "Rambod Dev", handle: '', length: '', checked: '2026-12-23' },
 };

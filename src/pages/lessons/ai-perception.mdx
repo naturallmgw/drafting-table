@@ -1,0 +1,363 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "AI Perception: sight, hearing and damage"
+sheet: i
+module: i3
+meta: about 2 hours · after lesson 6-2 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Last lesson's guard checked its own view cone. Unreal has a whole system for this: AI Perception. Senses (sight, hearing, damage and more) notice stimuli, remember them for a while, and tell the controller what changed. You'll give the guard eyes and ears, sort friends from enemies with teams, make the player's footsteps noisy when sprinting and silent when crouching, and have a shot guard turn to face the shooter."
+video: bx7taRBjJgM
+videoNote: "Setting up the AI Perception system with sight. The second video adds hearing. This lesson does both in C++ and adds teams, footstep noise and the damage sense."
+more:
+  - OytuX_swh8M
+buildsOn:
+  - behavior-trees
+next:
+  href: lessons/eqs/
+  label: "Next: EQS, choosing where to go"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Senses report; the brain decides
+
+<Fig name="i3-perception" wide caption="The guard's <b>sight</b> covers a cone; <b>hearing</b> a circle. Each sense produces <b>stimuli</b>: \"saw the player\", \"lost sight\", \"heard a noise there\". The perception component fires <b>OnTargetPerceptionUpdated</b> for each, and the controller writes what it means into the Blackboard. <b>Teams</b> decide who counts as an enemy." />
+
+| Piece | Job |
+|---|---|
+| **AI Perception component** | On the AI Controller; holds the senses and what each has noticed |
+| **Sense config** | Settings per sense: range, angle, max age, which teams to detect |
+| **Stimulus** | One observation: which sense, where, success (seen / lost), strength, tag |
+| **Stimuli source** | Makes an actor perceivable. Pawns are registered for sight automatically by default |
+| **Team** | `FGenericTeamId` on controllers; attitude (Friendly, Neutral, Hostile) filters what's detected |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity has no built-in perception; you'd write view-cone and noise checks yourself (as lesson 6-2 did). Unreal's system adds memory (stimuli age and expire), teams, and a debugger showing each sense in the viewport.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A controller with senses
+
+<Code file="GuardPerceptionController.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GuardBTController.h"
+#include "Perception/AIPerceptionTypes.h"
+#include "GuardPerceptionController.generated.h"
+
+class UAISenseConfig_Sight;
+class UAISenseConfig_Hearing;
+class UAISenseConfig_Damage;
+class UDamageType;
+
+// Guard brain with eyes, ears and pain. Runs the Behavior Tree from lesson 6-2.
+UCLASS()
+class MYGAME_API AGuardPerceptionController : public AGuardBTController
+{
+    GENERATED_BODY()
+
+public:
+    AGuardPerceptionController();
+
+    // Teams: guards are team 1. Anything controlled by a player counts as hostile.
+    virtual ETeamAttitude::Type GetTeamAttitudeTowards(const AActor& Other) const override;
+
+protected:
+    virtual void OnPossess(APawn* InPawn) override;
+    virtual void OnUnPossess() override;
+
+    UPROPERTY(VisibleAnywhere, Category = "AI") TObjectPtr<UAISenseConfig_Sight> SightConfig;
+    UPROPERTY(VisibleAnywhere, Category = "AI") TObjectPtr<UAISenseConfig_Hearing> HearingConfig;
+    UPROPERTY(VisibleAnywhere, Category = "AI") TObjectPtr<UAISenseConfig_Damage> DamageConfig;
+
+private:
+    UFUNCTION()
+    void HandlePerception(AActor* Actor, FAIStimulus Stimulus);
+
+    UFUNCTION()
+    void HandleOwnerDamaged(AActor* DamagedActor, float Damage, const UDamageType* DamageType, AController* InstigatedBy, AActor* DamageCauser);
+};
+```
+</Code>
+
+<Code file="GuardPerceptionController.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GuardPerceptionController.h"
+#include "Perception/AIPerceptionComponent.h"
+#include "Perception/AISenseConfig_Sight.h"
+#include "Perception/AISenseConfig_Hearing.h"
+#include "Perception/AISenseConfig_Damage.h"
+#include "Perception/AISense_Sight.h"
+#include "Perception/AISense_Hearing.h"
+#include "Perception/AISense_Damage.h"
+#include "BehaviorTree/BlackboardComponent.h"
+
+AGuardPerceptionController::AGuardPerceptionController()
+{
+    SetPerceptionComponent(*CreateDefaultSubobject<UAIPerceptionComponent>("Perception"));
+
+    SightConfig = CreateDefaultSubobject<UAISenseConfig_Sight>("Sight");
+    SightConfig->SightRadius = 1600.f;
+    SightConfig->LoseSightRadius = 2000.f;               // bigger than SightRadius: no flicker at the edge
+    SightConfig->PeripheralVisionAngleDegrees = 45.f;    // half-angle: a 90° cone
+    SightConfig->DetectionByAffiliation.bDetectEnemies = true;
+    SightConfig->DetectionByAffiliation.bDetectNeutrals = false;
+    SightConfig->SetMaxAge(5.f);                         // remember a lost target for 5 s
+
+    HearingConfig = CreateDefaultSubobject<UAISenseConfig_Hearing>("Hearing");
+    HearingConfig->HearingRange = 1200.f;
+    HearingConfig->DetectionByAffiliation.bDetectEnemies = true;
+    HearingConfig->SetMaxAge(3.f);
+
+    DamageConfig = CreateDefaultSubobject<UAISenseConfig_Damage>("Damage");
+    DamageConfig->SetMaxAge(5.f);
+
+    GetAIPerceptionComponent()->ConfigureSense(*SightConfig);
+    GetAIPerceptionComponent()->ConfigureSense(*HearingConfig);
+    GetAIPerceptionComponent()->ConfigureSense(*DamageConfig);
+    GetAIPerceptionComponent()->SetDominantSense(SightConfig->GetSenseImplementation());
+
+    SetGenericTeamId(FGenericTeamId(1));
+}
+
+ETeamAttitude::Type AGuardPerceptionController::GetTeamAttitudeTowards(const AActor& Other) const
+{
+    const APawn* OtherPawn = Cast<APawn>(&Other);
+    if (!OtherPawn)
+    {
+        return ETeamAttitude::Neutral;
+    }
+    if (OtherPawn->IsPlayerControlled())
+    {
+        return ETeamAttitude::Hostile;
+    }
+    // Another AI: friendly if it's on our team.
+    if (const AAIController* OtherAI = Cast<AAIController>(OtherPawn->GetController()))
+    {
+        return OtherAI->GetGenericTeamId() == GetGenericTeamId() ? ETeamAttitude::Friendly : ETeamAttitude::Hostile;
+    }
+    return ETeamAttitude::Neutral;
+}
+
+void AGuardPerceptionController::OnPossess(APawn* InPawn)
+{
+    Super::OnPossess(InPawn);
+    GetAIPerceptionComponent()->OnTargetPerceptionUpdated.AddDynamic(this, &AGuardPerceptionController::HandlePerception);
+    // The damage sense only knows what game code reports to it.
+    InPawn->OnTakeAnyDamage.AddDynamic(this, &AGuardPerceptionController::HandleOwnerDamaged);
+}
+
+void AGuardPerceptionController::OnUnPossess()
+{
+    if (APawn* P = GetPawn())
+    {
+        P->OnTakeAnyDamage.RemoveDynamic(this, &AGuardPerceptionController::HandleOwnerDamaged);
+    }
+    Super::OnUnPossess();
+}
+
+void AGuardPerceptionController::HandleOwnerDamaged(AActor* DamagedActor, float Damage, const UDamageType* DamageType, AController* InstigatedBy, AActor* DamageCauser)
+{
+    const APawn* Shooter = InstigatedBy ? InstigatedBy->GetPawn() : nullptr;
+    const FVector From = Shooter ? Shooter->GetActorLocation() : DamagedActor->GetActorLocation();
+    UAISense_Damage::ReportDamageEvent(this, DamagedActor, InstigatedBy ? InstigatedBy->GetPawn() : nullptr,
+        Damage, From, DamagedActor->GetActorLocation());
+}
+
+void AGuardPerceptionController::HandlePerception(AActor* Actor, FAIStimulus Stimulus)
+{
+    UBlackboardComponent* BB = GetBlackboardComponent();
+    if (!BB || !Actor)
+    {
+        return;
+    }
+
+    if (Stimulus.Type == UAISense::GetSenseID<UAISense_Sight>())
+    {
+        if (Stimulus.WasSuccessfullySensed())
+        {
+            BB->SetValueAsObject("TargetActor", Actor);
+            BB->SetValueAsVector("LastKnownLocation", Actor->GetActorLocation());
+        }
+        else
+        {
+            // Lost sight. StimulusLocation is where it was when we last saw it.
+            BB->ClearValue("TargetActor");
+            BB->SetValueAsVector("LastKnownLocation", Stimulus.StimulusLocation);
+        }
+    }
+    else if (Stimulus.Type == UAISense::GetSenseID<UAISense_Hearing>())
+    {
+        // Only investigate noises if we aren't already chasing someone.
+        if (Stimulus.WasSuccessfullySensed() && !BB->GetValueAsObject("TargetActor"))
+        {
+            BB->SetValueAsVector("NoiseLocation", Stimulus.StimulusLocation);
+        }
+    }
+    else if (Stimulus.Type == UAISense::GetSenseID<UAISense_Damage>())
+    {
+        // Shot from somewhere: go and look there (Search branch), and face it now.
+        BB->SetValueAsVector("LastKnownLocation", Stimulus.StimulusLocation);
+        SetFocalPoint(Stimulus.StimulusLocation);
+    }
+}
+```
+</Code>
+
+Because the controller now writes `TargetActor` and `LastKnownLocation`, remove lesson 6-2's **Can See Player** service from `BT_Guard`, and add the **Investigate** branch (exercise 3 of 6-2) with a `NoiseLocation` key.
+
+## <span class="sec-tag">Step 2</span>Footsteps that make noise
+
+The hearing sense only hears **noise events**. A small component on the player reports one per step: loud when sprinting, quiet when walking, none when crouched.
+
+<Code file="FootstepNoiseComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "FootstepNoiseComponent.generated.h"
+
+UCLASS(ClassGroup = (AI), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UFootstepNoiseComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UFootstepNoiseComponent();
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+protected:
+    // Speeds in cm/s.
+    UPROPERTY(EditAnywhere, Category = "Noise") float WalkThreshold = 150.f;
+    UPROPERTY(EditAnywhere, Category = "Noise") float SprintThreshold = 500.f;
+    UPROPERTY(EditAnywhere, Category = "Noise") float WalkLoudness = 0.4f;
+    UPROPERTY(EditAnywhere, Category = "Noise") float SprintLoudness = 1.f;
+    // How far a loudness-1 step carries. Hearing range is multiplied by loudness.
+    UPROPERTY(EditAnywhere, Category = "Noise") float MaxRange = 1500.f;
+    UPROPERTY(EditAnywhere, Category = "Noise") float StepInterval = 0.4f;
+
+private:
+    float TimeSinceStep = 0.f;
+};
+```
+</Code>
+
+<Code file="FootstepNoiseComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "FootstepNoiseComponent.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Perception/AISense_Hearing.h"
+
+UFootstepNoiseComponent::UFootstepNoiseComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.TickInterval = 0.1f;   // ten times a second is plenty
+}
+
+void UFootstepNoiseComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    const ACharacter* Character = Cast<ACharacter>(GetOwner());
+    if (!Character)
+    {
+        return;
+    }
+    TimeSinceStep += DeltaTime;
+
+    const UCharacterMovementComponent* Move = Character->GetCharacterMovement();
+    const float Speed = Character->GetVelocity().Size2D();
+    if (Move->IsFalling() || Move->IsCrouching() || Speed < WalkThreshold || TimeSinceStep < StepInterval)
+    {
+        return;   // in the air, sneaking, standing still, or between steps
+    }
+    TimeSinceStep = 0.f;
+
+    const float Loudness = Speed >= SprintThreshold ? SprintLoudness : WalkLoudness;
+    UAISense_Hearing::ReportNoiseEvent(this, Character->GetActorLocation(), Loudness,
+        GetOwner(), MaxRange, "Footstep");
+}
+```
+</Code>
+
+Other noises work the same way: a gunshot reports loudness 1 and range 5000; a thrown bottle reports where it lands, so guards go to the bottle, not the thrower. (A tag such as `"Gunshot"` lets the controller react differently.)
+
+<Steps title="Wire it up">
+
+1. Build. Add `"AIModule"` and `"GameplayTasks"` to `Build.cs` if you haven't.
+2. Create `BP_GuardPerceptionController` from the new class, set its **Behavior Tree** to `BT_Guard`, and set it as `BP_Guard`'s **AI Controller Class**.
+3. Add **Footstep Noise** to your player character.
+4. Play and press <kbd>'</kbd> (apostrophe) for the **Gameplay Debugger**, then numpad <kbd>4</kbd> for the perception view: the green cone is sight, yellow circles are heard noises.
+5. Sprint behind the guard: it turns and investigates. Crouch past: it doesn't notice. Shoot it from behind: it turns to you.
+
+</Steps>
+
+<BP name="BP_GuardPerceptionController" graph="Event Graph (Blueprint version)" rows={[
+  ['ev:On Target Perception Updated|Actor, Stimulus', 'pure:Break AIStimulus', 'fn:Switch on Sense|Sight / Hearing / Damage', 'fn:Set Value as Object|TargetActor'],
+]} note="The same logic in Blueprints: <b>Get Sense Class for Stimulus</b> tells you which sense fired. The C++ version is easier to keep tidy once there are several senses." />
+
+## <span class="sec-tag">Teams</span>Friend, foe or neutral
+
+Each sense's **Detection by Affiliation** says which attitudes it detects. The attitude comes from `GetTeamAttitudeTowards`. Here it's simple: players are hostile, AIs on the same team are friendly. For a game with factions, give pawns or controllers a team id through `IGenericTeamAgentInterface`, and let the default rule (same id = friendly, different = hostile) do the work, or override it for alliances.
+
+<Callout kind="warn" title="Sight checks cost">
+Every sight sense traces to every perceivable actor in range, spread over frames. Hundreds of AIs watching hundreds of targets gets expensive. Reduce **SightRadius**, register only actors that matter as stimuli sources (turn off **Auto Register All Pawns as Sources** in Project Settings > AI Perception and add **AIPerceptionStimuliSource** components yourself), and use teams so friendlies aren't traced.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Guard never sees the player | Player not detected by affiliation (neutral by default) | Return Hostile for players, or detect neutrals |
+| Seen through walls | The wall doesn't block the **Visibility** channel | Make walls block Visibility |
+| Hearing never fires | Nobody reports noise events | Call `ReportNoiseEvent` (footsteps, shots) |
+| Damage sense silent | Damage isn't reported to it | `ReportDamageEvent` when damaged |
+| Target flickers between seen and lost | Lose-sight radius equal to sight radius | Make **LoseSightRadius** larger |
+| Perception events fire twice | Bound in BeginPlay and OnPossess | Bind once; unbind on unpossess |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why make LoseSightRadius larger than SightRadius?', o:['To save CPU','So a target at the edge isn\'t seen and lost every frame','It must be','To hear further'], a:1, w:'The gap stops flickering at the boundary.'},
+  {q:'What does the hearing sense hear?', o:['Every sound cue played','Noise events that game code reports','Footstep animations','Microphone input'], a:1, w:'ReportNoiseEvent (or MakeNoise) creates hearing stimuli.'},
+  {q:'A stimulus from sight has WasSuccessfullySensed false. What does it mean?', o:['A bug','The target was lost; StimulusLocation is where it was last seen','The guard is blind','The target died'], a:1, w:'Losing sight produces an unsuccessful stimulus.'},
+  {q:'The guard ignores the player though everything else works. Likely cause?', o:['Teams: the player is neutral and sight only detects enemies','Wrong navmesh','Missing animation','Too much light'], a:0, w:'Affiliation filtering hides neutrals unless allowed.'},
+  {q:'How do you make crouched movement silent?', o:['Lower the volume','Don\'t report footstep noise while crouched','Turn off hearing','Use a different map'], a:1, w:'Hearing depends on the noise events you report.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Suspicion meter
+
+Instead of instantly chasing, the guard's suspicion rises while it sees the player (faster when close), and only at 100% does it chase. Under 50%, it just looks.
+
+<details>
+<summary>Show a solution</summary>
+
+Keep `Suspicion` (0–100) on the controller. In a timer or tick, if the player is currently perceived by sight (`GetAIPerceptionComponent()->GetCurrentlyPerceivedActors(UAISense_Sight::StaticClass(), Seen)`), add `RatePerSecond * Lerp(2, 0.5, Distance / SightRadius) * dt`; otherwise decay it. Write it to a Float blackboard key. Use decorators: **Chase** when `Suspicion >= 100`; a new **Alert** branch (stand and face the player with `SetFocus`) when `>= 50`. Show it on a widget above the guard's head (Sheet 7). This is how stealth games give the player a moment to react.
+</details>
+
+### 2. Guards warn each other
+
+When one guard sees the player, nearby guards should also know where the player is.
+
+<details>
+<summary>Show a solution</summary>
+
+When sight succeeds, find friendly controllers within 1500 cm (`GetAllActorsOfClass` once, cached, or a sphere overlap on pawns) and write `LastKnownLocation` into their blackboards, without `TargetActor` so they search rather than chase blind. Or report a noise with tag `"Alert"` at the guard's position: other guards hear it through their own hearing sense, which respects walls and ranges for free. Lesson 6-6 puts this into a squad manager.
+</details>
+
+### 3. Distraction
+
+Let the player throw a rock that lands and makes a noise, pulling guards away from a doorway.
+
+<details>
+<summary>Show a solution</summary>
+
+Make the rock a projectile (lesson 4-6) with no damage. In its `OnHit`, call `UAISense_Hearing::ReportNoiseEvent(this, Hit.ImpactPoint, 0.8f, GetInstigator(), 2000.f, "Distraction")`. The **instigator** is the player, but the **location** is the rock, so guards walk to the rock. In `HandlePerception`, read `Stimulus.Tag`; for `"Distraction"` you might make the guard look around longer before giving up.
+</details>

@@ -1,0 +1,270 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "EQS: choosing where to go"
+sheet: i
+module: i4
+meta: about 2 hours · after lesson 6-3 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Behavior Trees decide what to do; the Environment Query System decides where. An EQS query scatters candidate points or actors, runs tests on each (can the player see it? how far is it? is it on the navmesh?), scores them and returns the best. You'll build a find-cover query that picks a spot hidden from the player and close to the enemy, run it from a Behavior Tree and from C++, write a custom context that reads the Blackboard, and debug it with the EQS testing pawn."
+video: PDPN18II6nI
+videoNote: "A clear explanation of how EQS generators, contexts and tests fit together. This lesson builds a cover query step by step and runs it from C++."
+buildsOn:
+  - ai-perception
+next:
+  href: lessons/state-tree/
+  label: "Next: StateTree"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Generate, test, score
+
+<Fig name="i4-eqs" wide caption="A <b>generator</b> scatters points in a grid around the enemy. A <b>trace test</b> filters out points the player can see. A <b>distance test</b> scores the rest: closer to the enemy is better. The highest score wins: a spot just behind the wall." />
+
+| Piece | Means | Examples |
+|---|---|---|
+| **Generator** | Makes candidate items | Points: Grid, Circle, Donut, Pathing Grid; Actors of Class |
+| **Context** | A reference point tests and generators use | Querier (the AI), the player, a Blackboard key (custom) |
+| **Test** | Filters, scores, or both | Trace, Distance, Dot, Pathfinding, Overlap, Gameplay Tags |
+| **Scoring** | Turns a test's value into 0–1 | Linear, inverse, square; **clamp** ranges |
+| **Run mode** | Which result(s) to return | Single best, random from the best 5% / 25%, all matching |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity has nothing built in like EQS; studios write "tactical point" scoring by hand. EQS is that, made of reusable data-driven parts with a visual debugger.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A context that reads the Blackboard
+
+Tests need "relative to what?". The built-in **Querier** context is the AI itself. For "the player", write a context that returns whatever `TargetActor` (or the last known location) holds.
+
+<Code file="EnvQueryContext_Target.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "EnvironmentQuery/EnvQueryContext.h"
+#include "EnvQueryContext_Target.generated.h"
+
+// The querier's current target from its Blackboard, or its last known location if the target is lost.
+UCLASS(meta = (DisplayName = "Blackboard Target"))
+class MYGAME_API UEnvQueryContext_Target : public UEnvQueryContext
+{
+    GENERATED_BODY()
+
+public:
+    virtual void ProvideContext(FEnvQueryInstance& QueryInstance, FEnvQueryContextData& ContextData) const override;
+};
+```
+</Code>
+
+<Code file="EnvQueryContext_Target.cpp" on="Source/MyGame/Private">
+```cpp
+#include "EnvQueryContext_Target.h"
+#include "EnvironmentQuery/EnvQueryTypes.h"
+#include "EnvironmentQuery/Items/EnvQueryItemType_Actor.h"
+#include "EnvironmentQuery/Items/EnvQueryItemType_Point.h"
+#include "AIController.h"
+#include "BehaviorTree/BlackboardComponent.h"
+
+void UEnvQueryContext_Target::ProvideContext(FEnvQueryInstance& QueryInstance, FEnvQueryContextData& ContextData) const
+{
+    // The querier is usually the pawn; its controller owns the Blackboard.
+    const APawn* Pawn = Cast<APawn>(QueryInstance.Owner.Get());
+    const AAIController* AI = Pawn ? Cast<AAIController>(Pawn->GetController()) : nullptr;
+    const UBlackboardComponent* BB = AI ? AI->GetBlackboardComponent() : nullptr;
+    if (!BB)
+    {
+        return;   // no context: tests using it are skipped
+    }
+    if (const AActor* Target = Cast<AActor>(BB->GetValueAsObject("TargetActor")))
+    {
+        UEnvQueryItemType_Actor::SetContextHelper(ContextData, Target);
+    }
+    else if (BB->IsVectorValueSet("LastKnownLocation"))
+    {
+        UEnvQueryItemType_Point::SetContextHelper(ContextData, BB->GetValueAsVector("LastKnownLocation"));
+    }
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 2</span>The cover query
+
+<Steps title="EQS_FindCover">
+
+1. If you don't see EQS assets, enable **Environment Query Editor** in **Editor Preferences > Experimental > AI** (in older versions; recent ones have it on).
+2. Right-click > **Artificial Intelligence > Environment Query**, name it `EQS_FindCover`.
+3. From **Root**, add **Points: Simple Grid**: **Grid Half Size** 1000, **Space Between** 150, **Generate Around** Querier. Add **Project Down** projection so points sit on the navmesh.
+4. Right-click the generator > **Add Test > Trace**: **Context** = *Blackboard Target*, **Trace Channel** Visibility, **Item Height Offset** 50 and **Context Height Offset** 150 (shoulder to eye level), **Bool Match** ticked → *keeps points where the trace hits something* (hidden). **Test Purpose**: Filter Only.
+5. **Add Test > Distance** to *Querier*: **Scoring Equation** Inverse Linear (closer is better), **Test Purpose**: Score Only.
+6. **Add Test > Distance** to *Blackboard Target*: **Filter** minimum 500 (don't hide right next to the player).
+7. **Add Test > Pathfinding** (Path Exist) from *Querier*: filter out points the AI can't reach.
+
+</Steps>
+
+<Callout kind="tip" title="Order tests cheapest first">
+EQS runs tests in order of cost groups, but within those, put cheap filters (distance) before expensive ones (traces, pathfinding). Points filtered early never reach the expensive tests. With a 1000 cm grid at 150 spacing, that's about 180 points; filtering half by distance first halves the traces.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Run it from the Behavior Tree
+
+<Steps title="Take cover branch">
+
+1. In `BB_Guard`, add a Vector key `CoverLocation`.
+2. In `BT_Guard`'s **Chase** sequence, before **Move To**, add **Run EQS Query** with query `EQS_FindCover`, **Blackboard Key** `CoverLocation`, **Run Mode** *Single Best Item*.
+3. Change **Move To** to `CoverLocation`. Then add a **Wait** 2 s and a task that shoots (lesson 6-6).
+4. Play. The guard now sprints to cover near you rather than straight at you.
+
+</Steps>
+
+## <span class="sec-tag">Step 4</span>Run it from C++
+
+Outside a Behavior Tree (a turret, a squad manager, a StateTree task), run queries yourself. They're **asynchronous**: you get the answer a frame or more later, through a callback.
+
+<Code file="CoverFinderComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "EnvironmentQuery/EnvQueryTypes.h"
+#include "CoverFinderComponent.generated.h"
+
+class UEnvQuery;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnCoverFound, bool, bFound, FVector, Location);
+
+// Runs a cover query on demand and reports the best point. Lives on an AI pawn.
+UCLASS(ClassGroup = (AI), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UCoverFinderComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(BlueprintCallable, Category = "Cover")
+    void FindCover(float SearchRadius = 1000.f);
+
+    UPROPERTY(BlueprintAssignable, Category = "Cover")
+    FOnCoverFound OnCoverFound;
+
+protected:
+    UPROPERTY(EditDefaultsOnly, Category = "Cover")
+    TObjectPtr<UEnvQuery> CoverQuery;
+
+private:
+    void HandleResult(TSharedPtr<FEnvQueryResult> Result);
+
+    // Ignore new requests while one is running.
+    bool bQueryRunning = false;
+};
+```
+</Code>
+
+<Code file="CoverFinderComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "CoverFinderComponent.h"
+#include "EnvironmentQuery/EnvQueryManager.h"
+
+void UCoverFinderComponent::FindCover(float SearchRadius)
+{
+    if (!CoverQuery || bQueryRunning)
+    {
+        return;
+    }
+    bQueryRunning = true;
+
+    // The query's grid size can be a named parameter set in the asset (click the
+    // value, choose "Bind to parameter", call it GridHalfSize). We fill it in here.
+    FEnvQueryRequest Request(CoverQuery, GetOwner());
+    Request.SetFloatParam("GridHalfSize", SearchRadius);
+    Request.Execute(EEnvQueryRunMode::SingleResult,
+        FQueryFinishedSignature::CreateUObject(this, &UCoverFinderComponent::HandleResult));
+}
+
+void UCoverFinderComponent::HandleResult(TSharedPtr<FEnvQueryResult> Result)
+{
+    bQueryRunning = false;
+    if (Result.IsValid() && Result->IsSuccessful() && Result->Items.Num() > 0)
+    {
+        OnCoverFound.Broadcast(true, Result->GetItemAsLocation(0));
+    }
+    else
+    {
+        OnCoverFound.Broadcast(false, FVector::ZeroVector);
+    }
+}
+```
+</Code>
+
+<BP name="BP_Turret" graph="Event Graph" rows={[
+  ['ev:On Cover Found|bFound, Location', 'fn:Branch|bFound', 'fn:AI MoveTo|Destination: Location'],
+]} note="A Blueprint version is the <b>Run EQS Query</b> node, which returns a wrapper whose <b>On Query Finished</b> event gives the results." />
+
+Add `"AIModule"` (already there) to `Build.cs`; EQS is part of it.
+
+## <span class="sec-tag">Step 5</span>Debug with the testing pawn
+
+<Steps title="EQS Testing Pawn">
+
+1. Create a Blueprint from **EQSTestingPawn**, drop it in the level.
+2. Set its **Query Template** to `EQS_FindCover`. The viewport shows every generated point, coloured by score (green best, red worst), with the score as a number; filtered points are blue.
+3. Drag the pawn around; the result updates live. Your custom context won't have a Blackboard here, so tests using it are skipped: for testing, temporarily switch that test's context to a **Querier** or an actor placed where the player would be.
+4. In play, the **Gameplay Debugger**'s EQS category (numpad <kbd>3</kbd>) shows the last queries each AI ran.
+
+</Steps>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Query always fails | A filter removes every point | Check each test in the testing pawn; loosen filters |
+| Points float or sit inside walls | No projection | Add **Project Down** / navmesh projection to the generator |
+| "Hidden" points are in plain view | Trace from the wrong height, or Bool Match inverted | Offsets for eye and shoulder; check Bool Match |
+| AI picks cover behind the player | No minimum distance from the target | Filter distance to target ≥ 500 |
+| Spikes when many AIs query | Big grids every frame | Smaller grids, run less often, cheap filters first |
+| Custom context does nothing in the testing pawn | No Blackboard there | Test with a Querier or a placed actor |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does an EQS generator do?', o:['Scores items','Creates candidate items (points or actors)','Moves the AI','Stores keys'], a:1, w:'Generators produce candidates; tests filter and score them.'},
+  {q:'A trace test is set to Filter Only. What happens to items that fail?', o:['They get score 0 but stay','They are removed','They are moved','Nothing'], a:1, w:'Filtering removes failing items.'},
+  {q:'Why put a distance filter before a trace test?', o:['Order doesn\'t matter','Cheap tests remove items before expensive ones run on them','Traces need distances','To change the scoring curve'], a:1, w:'Fewer items reach the costly test.'},
+  {q:'What is a context?', o:['A test','A reference point (actor or location) used by generators and tests','A Blackboard','A run mode'], a:1, w:'Contexts answer "relative to what?".'},
+  {q:'Why does FindCover use a callback?', o:['It\'s Blueprint only','Queries are asynchronous: results arrive later','Callbacks are faster','To avoid garbage collection'], a:1, w:'EQS may spread work over frames.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Flanking points
+
+Find a point that is roughly 90° to the side of the player (from the player's facing), visible to the player, and reachable.
+
+<details>
+<summary>Show a solution</summary>
+
+Generator: **Points: Donut** around the **Blackboard Target**, inner radius 600, outer 1200. Tests: a **Dot** test between *the target's rotation* (Line A: Context Rotation of the target) and *the direction from target to item* (Line B), scoring for values near 0 (perpendicular) with a **Clamp** of −0.3 to 0.3 as a filter; a **Trace** test with Bool Match off (visible, so the soldier can shoot); **Pathfinding** from the querier. Run mode **Random from best 25%** so several flankers don't pick the same spot.
+</details>
+
+### 2. Pick the nearest health pickup
+
+An injured enemy should go to the closest health pickup it can reach.
+
+<details>
+<summary>Show a solution</summary>
+
+Generator: **Actors Of Class** `BP_HealthPickup`, search radius 3000 around the querier. Tests: **Pathfinding** (path length, score shorter higher, filter path exists), then optionally **Trace** to the player to prefer pickups out of sight. Run mode **Single Best Item** into an Object key `HealthPickup`. In the tree, a branch with a **Blackboard** decorator on a `Health < 30` Float key runs the query, moves to the pickup and picks it up. Using actor results means it follows a pickup that moves, too.
+</details>
+
+### 3. Don't all hide in the same place
+
+Two guards choose the same cover spot. How do you stop that?
+
+<details>
+<summary>Show a solution</summary>
+
+Make a "claimed cover" list: the squad manager (lesson 6-6) or a world subsystem stores points that AIs are moving to. Write a custom context `ClaimedCover` that returns those points, and add a **Distance** test from it as a filter (minimum 200 cm). When an AI gets its result, it claims the point; when it leaves, it releases it. A cheaper alternative is run mode **Random from best 5%**, which often but not always separates them.
+</details>

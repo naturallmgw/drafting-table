@@ -1,0 +1,360 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Navigation and moving AI"
+sheet: i
+module: i1
+meta: about 2 hours · after Sheet 4 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Before an enemy can think, it has to walk. Unreal builds a navigation mesh, a map of the floor a character can stand on, and finds paths across it. You'll add a navmesh to a level, write an AI Controller that walks a guard between waypoints, waits at each one and carries on, then shape where it walks with nav modifiers, jump-down links, a navmesh that updates when doors move, and avoidance so a crowd doesn't bump into itself."
+video: RSCWMXY2UK4
+videoNote: "Setting up a navmesh and getting an NPC walking around a level. This lesson does the same patrol in C++ and adds modifiers, links and avoidance."
+next:
+  href: lessons/behavior-trees/
+  label: "Next: Behavior Trees and Blackboards"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>A map of walkable floor
+
+<Fig name="i1-navmesh" wide caption="The <b>Nav Mesh Bounds Volume</b> marks where to build navigation. Obstacles cut holes in it, widened by the agent's radius so the capsule doesn't scrape walls. A <b>nav modifier</b> makes an area cost more (or blocks it). A <b>nav link</b> connects places with no floor between them, like a ledge to jump down. The path is a list of corners; the AI walks from one to the next." />
+
+| Piece | Job |
+|---|---|
+| **Nav Mesh Bounds Volume** | Says where the navmesh is built |
+| **RecastNavMesh** actor | Holds the built mesh and its settings (agent radius, height, max slope, step height) |
+| **AI Controller** | The "brain" that possesses an AI pawn; asks for paths and follows them |
+| **Path Following component** | Part of the AI Controller; moves the pawn corner to corner |
+| **Nav Modifier Volume** | Gives an area a **nav area** class: higher cost, or **Null** to block it |
+| **Nav Link Proxy** | A one-way or two-way shortcut, for jumping down, climbing ladders or doors |
+
+<Callout kind="unity" title="Coming from Unity?">
+It's the same idea as Unity's **NavMesh Surface** and **NavMeshAgent**. The difference: in Unreal the agent is the **AI Controller** (path following) plus the pawn's own **Character Movement** component, not one component. The pawn moves exactly like a player character, so animation and physics just work.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Build a navmesh
+
+<Steps title="Nav Mesh Bounds Volume">
+
+1. In a level with floor and a few crates, **Quick Add (+) > Volumes > Nav Mesh Bounds Volume**. Scale it to cover the whole play area, including some height above the floor.
+2. Press <kbd>P</kbd> in the viewport. Walkable floor turns green. Crates leave holes around them.
+3. Select the **RecastNavMesh-Default** actor that appeared in the Outliner. Under **Generation**, see **Agent Radius** (34 by default), **Agent Height**, **Agent Max Slope** and **Agent Max Step Height**. These should match your AI's capsule and movement settings.
+4. **Project Settings > Navigation Mesh > Runtime Generation**: **Static** for levels that never change, **Dynamic Modifiers Only** if only modifiers move, **Dynamic** if things like doors and crates move and the navmesh must update. Dynamic costs a little CPU each time something moves.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>A guard and its controller
+
+The pawn holds the data a level designer sets (which waypoints); the controller holds the behaviour.
+
+<Code file="GuardCharacter.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Character.h"
+#include "GuardCharacter.generated.h"
+
+UCLASS()
+class MYGAME_API AGuardCharacter : public ACharacter
+{
+    GENERATED_BODY()
+
+public:
+    AGuardCharacter();
+
+    // Pick target points or any actors in the level. EditInstanceOnly: each placed guard gets its own route.
+    UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Patrol")
+    TArray<TObjectPtr<AActor>> PatrolPoints;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Patrol", meta = (ClampMin = "0"))
+    float WaitAtPoint = 2.f;
+
+    // true: A-B-C-B-A. false: A-B-C-A.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Patrol")
+    bool bPingPong = false;
+};
+```
+</Code>
+
+<Code file="GuardCharacter.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GuardCharacter.h"
+#include "PatrolAIController.h"
+#include "GameFramework/CharacterMovementComponent.h"
+
+AGuardCharacter::AGuardCharacter()
+{
+    // Any guard placed or spawned gets this controller automatically.
+    AIControllerClass = APatrolAIController::StaticClass();
+    AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
+
+    bUseControllerRotationYaw = false;
+    GetCharacterMovement()->bOrientRotationToMovement = true;
+    GetCharacterMovement()->RotationRate = FRotator(0.f, 360.f, 0.f);
+    GetCharacterMovement()->MaxWalkSpeed = 200.f;   // a calm patrol pace
+}
+```
+</Code>
+
+<Code file="PatrolAIController.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "AIController.h"
+#include "PatrolAIController.generated.h"
+
+class AGuardCharacter;
+
+UCLASS()
+class MYGAME_API APatrolAIController : public AAIController
+{
+    GENERATED_BODY()
+
+protected:
+    virtual void OnPossess(APawn* InPawn) override;
+    virtual void OnUnPossess() override;
+    virtual void OnMoveCompleted(FAIRequestID RequestID, const FPathFollowingResult& Result) override;
+
+    // How close counts as "arrived", in cm.
+    UPROPERTY(EditDefaultsOnly, Category = "Patrol")
+    float AcceptanceRadius = 50.f;
+
+    // With no waypoints, wander to random reachable points within this radius.
+    UPROPERTY(EditDefaultsOnly, Category = "Patrol")
+    float WanderRadius = 1000.f;
+
+private:
+    void MoveToNextPoint();
+    void AdvanceIndex(int32 Num);
+
+    UPROPERTY()
+    TObjectPtr<AGuardCharacter> Guard;
+
+    int32 Index = 0;
+    int32 Direction = 1;
+    int32 FailedMoves = 0;
+    FTimerHandle WaitTimer;
+};
+```
+</Code>
+
+<Code file="PatrolAIController.cpp" on="Source/MyGame/Private">
+```cpp
+#include "PatrolAIController.h"
+#include "GuardCharacter.h"
+#include "NavigationSystem.h"
+#include "Navigation/PathFollowingComponent.h"
+#include "TimerManager.h"
+#include "Engine/World.h"
+
+void APatrolAIController::OnPossess(APawn* InPawn)
+{
+    Super::OnPossess(InPawn);
+    Guard = Cast<AGuardCharacter>(InPawn);
+    Index = 0;
+    Direction = 1;
+    MoveToNextPoint();
+}
+
+void APatrolAIController::OnUnPossess()
+{
+    GetWorldTimerManager().ClearTimer(WaitTimer);
+    Super::OnUnPossess();
+}
+
+void APatrolAIController::MoveToNextPoint()
+{
+    if (!Guard)
+    {
+        return;
+    }
+    if (Guard->PatrolPoints.Num() > 0)
+    {
+        AActor* Target = Guard->PatrolPoints[Index];
+        if (Target)
+        {
+            MoveToActor(Target, AcceptanceRadius);
+        }
+        return;
+    }
+    // No route: wander somewhere reachable from where we stand.
+    if (const UNavigationSystemV1* Nav = UNavigationSystemV1::GetCurrent<UNavigationSystemV1>(GetWorld()))
+    {
+        FNavLocation Point;
+        if (Nav->GetRandomReachablePointInRadius(Guard->GetActorLocation(), WanderRadius, Point))
+        {
+            MoveToLocation(Point.Location, AcceptanceRadius);
+        }
+    }
+}
+
+void APatrolAIController::AdvanceIndex(int32 Num)
+{
+    if (Num <= 1)
+    {
+        return;
+    }
+    if (Guard->bPingPong)
+    {
+        if (Index + Direction >= Num || Index + Direction < 0)
+        {
+            Direction = -Direction;   // turn round at either end
+        }
+        Index += Direction;
+    }
+    else
+    {
+        Index = (Index + 1) % Num;
+    }
+}
+
+void APatrolAIController::OnMoveCompleted(FAIRequestID RequestID, const FPathFollowingResult& Result)
+{
+    Super::OnMoveCompleted(RequestID, Result);
+    if (!Guard)
+    {
+        return;
+    }
+    // A move can end because it arrived, was blocked, or was replaced by another move.
+    if (Result.IsInterrupted())
+    {
+        return;   // someone else (a Behavior Tree, a chase) took over
+    }
+    if (Result.IsFailure())
+    {
+        // Unreachable point: skip it, but don't spin forever if nothing is reachable.
+        if (++FailedMoves > Guard->PatrolPoints.Num() + 1)
+        {
+            return;
+        }
+    }
+    else
+    {
+        FailedMoves = 0;
+    }
+
+    AdvanceIndex(Guard->PatrolPoints.Num());
+    GetWorldTimerManager().SetTimer(WaitTimer, this, &APatrolAIController::MoveToNextPoint, FMath::Max(0.01f, Guard->WaitAtPoint), false);
+}
+```
+</Code>
+
+Add `"AIModule"` and `"NavigationSystem"` to `PublicDependencyModuleNames` in `Build.cs`.
+
+The pieces that matter:
+
+- **`AIControllerClass` + `AutoPossessAI`** in the pawn's constructor: drop a guard in the level and it gets its brain without any setup.
+- **`OnMoveCompleted`** is the "arrived" callback. Check *why* it finished: arrived, failed (no path), or interrupted (another move replaced it).
+- **`GetRandomReachablePointInRadius`** only returns points the guard can actually walk to, unlike a random point that might be on a roof.
+
+<Steps title="Place a guard">
+
+1. Build. Create `BP_Guard` from `GuardCharacter`; give it the Mannequin mesh and `ABP_Hero` from Sheet 5.
+2. Drop three **Target Point** actors (Quick Add > Basic > Target Point) around the level, and a `BP_Guard`.
+3. Select the guard. In **Patrol Points**, add the three target points with the eyedropper.
+4. Play. The guard walks A, B, C, waits two seconds at each, and walks around crates on the way.
+
+</Steps>
+
+<BP name="BP_Guard_Simple" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:AI MoveTo|Pawn: Self|Target Actor: Point A|Acceptance Radius: 50', 'fn:Delay|On Success → 2.0', 'fn:AI MoveTo|Target Actor: Point B'],
+]} note="The Blueprint-only version. <b>AI MoveTo</b> is latent with On Success / On Fail outputs. Fine for one guard; the C++ controller scales to any route." />
+
+## <span class="sec-tag">Step 3</span>Shape the paths
+
+<Steps title="Modifiers, links and areas">
+
+1. **Avoid water**: create a Blueprint of class **NavArea**, name it `NavArea_Water`, set **Default Cost** to 5. Place a **Nav Modifier Volume** over a puddle and set its **Area Class** to it. Guards walk around unless the detour is more than five times longer.
+2. **Forbid an area**: same, with the built-in **NavArea_Null**. The navmesh disappears there.
+3. **Jump down**: place a **Nav Link Proxy**. Drag its **Left** point onto the ledge and **Right** onto the floor below; set **Direction** to *Left to Right*. Paths may now go over the edge. (The character just walks off; for a jump animation, use **Smart Link** with a **On Smart Link Reached** event.)
+4. **Doors**: with **Runtime Generation: Dynamic**, give the door mesh **Can Ever Affect Navigation**. When it closes, the navmesh under it updates in a moment and paths go round.
+
+</Steps>
+
+## <span class="sec-tag">Step 4</span>Crowds and avoidance
+
+Two guards walking towards each other in a corridor will bump. Two systems help:
+
+| System | How | Use when |
+|---|---|---|
+| **RVO avoidance** | On the Character Movement component: **Use RVOAvoidance**, **Avoidance Consideration Radius** | A few characters; cheap and simple |
+| **Detour Crowd** | Use `ADetourCrowdAIController` (or a crowd path following component) | Many agents that should steer around each other smoothly |
+
+For RVO, tick it on `BP_Guard`'s movement component, or set `GetCharacterMovement()->bUseRVOAvoidance = true;` in the constructor. Don't combine both systems on one character.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| AI doesn't move at all | No navmesh, or no AI controller | Press P to see green; check **Auto Possess AI** |
+| Moves fail immediately | Target off the navmesh (on a crate) | Move the target onto green; or project it to the navmesh |
+| AI hugs walls and catches corners | Agent radius smaller than the capsule | Match **Agent Radius** to the capsule radius |
+| Stuck at the top of stairs | Step height or slope too strict | Raise **Agent Max Step Height** / **Max Slope** |
+| Navmesh doesn't update when a door closes | Runtime generation static | Set it to Dynamic; door **Can Ever Affect Navigation** |
+| Spawned AI stands still | Auto possess only for placed pawns | `PlacedInWorldOrSpawned` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does the Nav Mesh Bounds Volume do?', o:['Blocks AI','Marks where the navmesh is built','Spawns AI','Sets the AI\'s speed'], a:1, w:'Navigation is generated inside these volumes.'},
+  {q:'Which class follows paths for an AI pawn?', o:['The pawn\'s mesh','The AI Controller, with its path following component','The Game Mode','The Level Blueprint'], a:1, w:'The controller requests and follows paths; the movement component moves.'},
+  {q:'A guard should avoid mud unless the detour is long. Use…', o:['NavArea_Null','A nav modifier with a custom area of higher cost','A wall','A nav link'], a:1, w:'Costs make areas less attractive without forbidding them.'},
+  {q:'OnMoveCompleted reports IsInterrupted. What happened?', o:['It arrived','No path was found','Another move request replaced this one','The pawn died'], a:2, w:'Interrupted means it was aborted, usually by a newer move.'},
+  {q:'Spawned guards stand still but placed ones work. Fix?', o:['Rebuild lighting','Set Auto Possess AI to Placed in World or Spawned','Add a navmesh','Increase speed'], a:1, w:'Spawned pawns need auto possession set for spawning too.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Look around at each point
+
+At each waypoint, the guard should turn to face the waypoint's forward direction (set by rotating the Target Point) before waiting.
+
+<details>
+<summary>Show a solution</summary>
+
+In `OnMoveCompleted` on success, set a focal point in front of the waypoint, then clear it when leaving:
+
+```cpp
+if (AActor* Point = Guard->PatrolPoints.IsValidIndex(Index) ? Guard->PatrolPoints[Index].Get() : nullptr)
+{
+    SetFocalPoint(Point->GetActorLocation() + Point->GetActorForwardVector() * 500.f);
+}
+// ...and at the start of MoveToNextPoint:
+ClearFocus(EAIFocusPriority::Gameplay);
+```
+
+Do this before `AdvanceIndex`. For the guard to turn towards the focus, the pawn must use the controller's rotation while standing: set `bUseControllerRotationYaw` true while waiting, or set **Use Controller Desired Rotation** on the movement component.
+</details>
+
+### 2. Shared routes
+
+Ten guards should walk the same route, starting at different points. How?
+
+<details>
+<summary>Show a solution</summary>
+
+Make a `APatrolRoute` actor with a **Spline Component**; designers draw the route once. Each guard gets a pointer to the route and a **starting index** (or a random one in `OnPossess`). The controller asks the route for `GetLocationAtSplinePoint(Index, ESplineCoordinateSpace::World)` and moves with `MoveToLocation`. One spline is easier to edit than ten lists of target points, and you can draw it as a visible line in the editor.
+</details>
+
+### 3. Is it reachable?
+
+Before a guard is sent to investigate a noise, check that the spot is reachable and not too far by path (not just straight-line) distance.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+UNavigationPath* Path = UNavigationSystemV1::FindPathToLocationSynchronously(GetWorld(), Guard->GetActorLocation(), NoiseLocation, Guard);
+if (Path && Path->IsValid() && Path->GetPathLength() < 3000.f)
+{
+    MoveToLocation(NoiseLocation, AcceptanceRadius);
+}
+```
+
+A noise on the other side of a wall may be 3 m away in a straight line but 40 m by path. `FindPathToLocationSynchronously` costs more than a move request, so don't call it every frame; once per event is fine.
+</details>

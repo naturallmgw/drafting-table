@@ -1,0 +1,438 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "An enemy that fights back: a squad that flanks, covers and shoots"
+sheet: i
+module: i6
+meta: about 3 hours · after lessons 6-3 and 6-4 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "This lesson brings the sheet together. Soldiers see and hear you (perception), decide what to do (a Behavior Tree), choose where to stand (EQS) and shoot with believable inaccuracy. A squad manager hands out a limited number of attack tokens, so two soldiers shoot while the others move to cover or flank, and it shares the last place anyone saw you. The result feels like a team, not a crowd running at you."
+video: RoiWZPNowPA
+videoNote: "Building an enemy that shoots with a Behavior Tree. The second video shows AI moving to and using cover. This lesson adds attack tokens, spread and a squad manager in C++."
+more:
+  - UN6QbRnOPXc
+buildsOn:
+  - eqs
+next:
+  href: lessons/umg-hud/
+  label: "Next sheet: UMG and a HUD"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Tokens, cover and flanks
+
+<Fig name="i6-squad" wide caption="Four soldiers, two <b>attack tokens</b>. Token holders lean out of cover and shoot; the third waits in cover; the fourth runs a <b>flank</b> route found by EQS. The <b>squad manager</b> hands out tokens and shares the player's last known position with everyone." />
+
+Why tokens? If every enemy that can see you shoots at once, the player is overwhelmed in a second and can't tell where fire comes from. Games from shooters to brawlers limit how many enemies attack at a time. It's the single biggest difference between "unfair" and "challenging".
+
+| Part | From | Job |
+|---|---|---|
+| Perception | Lesson 6-3 | Sets `TargetActor` / `LastKnownLocation` |
+| Behavior Tree | Lesson 6-2 | Chooses: attack, take cover, flank, search |
+| EQS | Lesson 6-4 | Cover points, flank points |
+| **Squad subsystem** | This lesson | Tokens, shared knowledge |
+| **Fire task** | This lesson | Bursts with spread, only while holding a token |
+
+## <span class="sec-tag">Step 1</span>The squad manager
+
+A **world subsystem** is a perfect home: one per level, created automatically, reachable from anywhere with `GetWorld()->GetSubsystem<>()`.
+
+<Code file="SquadSubsystem.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "SquadSubsystem.generated.h"
+
+// One per world. Limits how many AIs attack each target at once, and shares sightings.
+UCLASS()
+class MYGAME_API USquadSubsystem : public UWorldSubsystem
+{
+    GENERATED_BODY()
+
+public:
+    // Ask for permission to attack Target. True if granted (or already held).
+    bool RequestToken(AActor* Requester, AActor* Target);
+    void ReleaseToken(AActor* Requester);
+    bool HasToken(const AActor* Requester) const;
+
+    // Any squad member that sees the target reports it; everyone can read it.
+    void ReportSighting(AActor* Target, const FVector& Location);
+    bool GetLastSighting(const AActor* Target, FVector& OutLocation, float& OutAge) const;
+
+    // How many may attack one target at once. Raise it on higher difficulty.
+    int32 MaxAttackersPerTarget = 2;
+
+private:
+    struct FTargetInfo
+    {
+        TArray<TWeakObjectPtr<AActor>> Attackers;
+        FVector LastSeen = FVector::ZeroVector;
+        double LastSeenTime = -1.0;
+    };
+
+    TMap<TWeakObjectPtr<AActor>, FTargetInfo> Targets;
+    // Who holds a token for which target.
+    TMap<TWeakObjectPtr<AActor>, TWeakObjectPtr<AActor>> TokenHolders;
+};
+```
+</Code>
+
+<Code file="SquadSubsystem.cpp" on="Source/MyGame/Private">
+```cpp
+#include "SquadSubsystem.h"
+#include "Engine/World.h"
+
+bool USquadSubsystem::RequestToken(AActor* Requester, AActor* Target)
+{
+    if (!Requester || !Target)
+    {
+        return false;
+    }
+    if (const TWeakObjectPtr<AActor>* Held = TokenHolders.Find(Requester))
+    {
+        if (Held->Get() == Target)
+        {
+            return true;            // already holding one for this target
+        }
+        ReleaseToken(Requester);    // switching targets
+    }
+
+    FTargetInfo& Info = Targets.FindOrAdd(Target);
+    // Dead or destroyed attackers don't keep their tokens.
+    Info.Attackers.RemoveAll([](const TWeakObjectPtr<AActor>& A) { return !A.IsValid(); });
+    if (Info.Attackers.Num() >= MaxAttackersPerTarget)
+    {
+        return false;
+    }
+    Info.Attackers.Add(Requester);
+    TokenHolders.Add(Requester, Target);
+    return true;
+}
+
+void USquadSubsystem::ReleaseToken(AActor* Requester)
+{
+    TWeakObjectPtr<AActor> Target;
+    if (TokenHolders.RemoveAndCopyValue(Requester, Target))
+    {
+        if (FTargetInfo* Info = Targets.Find(Target))
+        {
+            Info->Attackers.Remove(Requester);
+        }
+    }
+}
+
+bool USquadSubsystem::HasToken(const AActor* Requester) const
+{
+    return TokenHolders.Contains(const_cast<AActor*>(Requester));
+}
+
+void USquadSubsystem::ReportSighting(AActor* Target, const FVector& Location)
+{
+    if (!Target)
+    {
+        return;
+    }
+    FTargetInfo& Info = Targets.FindOrAdd(Target);
+    Info.LastSeen = Location;
+    Info.LastSeenTime = GetWorld()->GetTimeSeconds();
+}
+
+bool USquadSubsystem::GetLastSighting(const AActor* Target, FVector& OutLocation, float& OutAge) const
+{
+    const FTargetInfo* Info = Targets.Find(const_cast<AActor*>(Target));
+    if (!Info || Info->LastSeenTime < 0.0)
+    {
+        return false;
+    }
+    OutLocation = Info->LastSeen;
+    OutAge = static_cast<float>(GetWorld()->GetTimeSeconds() - Info->LastSeenTime);
+    return true;
+}
+```
+</Code>
+
+Weak pointers matter here: soldiers die and are destroyed. A `TWeakObjectPtr` becomes null instead of pointing at freed memory, and `RemoveAll` drops dead attackers so their tokens come back.
+
+## <span class="sec-tag">Step 2</span>Behavior Tree nodes
+
+Two tasks: **Request Attack Token** (succeeds if granted, fails if not, so a Sequence stops there) and **Fire Burst** (latent: fires several shots with spread, then releases the token).
+
+<Code file="SoldierBTNodes.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "BehaviorTree/Tasks/BTTask_BlackboardBase.h"
+#include "SoldierBTNodes.generated.h"
+
+class UDamageType;
+
+// Key: the target actor. Succeeds if the squad grants an attack token.
+UCLASS(meta = (DisplayName = "Request Attack Token"))
+class MYGAME_API UBTTask_RequestAttackToken : public UBTTask_BlackboardBase
+{
+    GENERATED_BODY()
+
+public:
+    UBTTask_RequestAttackToken();
+    virtual EBTNodeResult::Type ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory) override;
+};
+
+// Key: the target actor. Fires a burst with spread, then gives the token back.
+UCLASS(meta = (DisplayName = "Fire Burst"))
+class MYGAME_API UBTTask_FireBurst : public UBTTask_BlackboardBase
+{
+    GENERATED_BODY()
+
+public:
+    UBTTask_FireBurst();
+    virtual EBTNodeResult::Type ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory) override;
+    virtual void TickTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, float DeltaSeconds) override;
+    virtual EBTNodeResult::Type AbortTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory) override;
+    virtual void OnTaskFinished(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, EBTNodeResult::Type TaskResult) override;
+    virtual uint16 GetInstanceMemorySize() const override;
+
+protected:
+    UPROPERTY(EditAnywhere, Category = "Fire") int32 MinShots = 3;
+    UPROPERTY(EditAnywhere, Category = "Fire") int32 MaxShots = 6;
+    UPROPERTY(EditAnywhere, Category = "Fire") float TimeBetweenShots = 0.12f;
+    UPROPERTY(EditAnywhere, Category = "Fire") float Damage = 8.f;
+    UPROPERTY(EditAnywhere, Category = "Fire") float Range = 5000.f;
+    // Spread half-angle in degrees at 10 m; grows with distance and target speed.
+    UPROPERTY(EditAnywhere, Category = "Fire") float BaseSpreadDegrees = 2.f;
+    UPROPERTY(EditAnywhere, Category = "Fire") float MuzzleSocketHeight = 140.f;
+    UPROPERTY(EditAnywhere, Category = "Fire") TSubclassOf<UDamageType> DamageType;
+
+private:
+    struct FBurstMemory
+    {
+        int32 ShotsLeft = 0;
+        float Cooldown = 0.f;
+    };
+
+    void FireOneShot(UBehaviorTreeComponent& OwnerComp) const;
+};
+```
+</Code>
+
+<Code file="SoldierBTNodes.cpp" on="Source/MyGame/Private">
+```cpp
+#include "SoldierBTNodes.h"
+#include "SquadSubsystem.h"
+#include "AIController.h"
+#include "BehaviorTree/BlackboardComponent.h"
+#include "BehaviorTree/BehaviorTreeComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Engine/World.h"
+
+namespace
+{
+    APawn* GetSelf(UBehaviorTreeComponent& OwnerComp)
+    {
+        AAIController* AI = OwnerComp.GetAIOwner();
+        return AI ? AI->GetPawn() : nullptr;
+    }
+
+    AActor* GetTarget(UBehaviorTreeComponent& OwnerComp, FName Key)
+    {
+        const UBlackboardComponent* BB = OwnerComp.GetBlackboardComponent();
+        return BB ? Cast<AActor>(BB->GetValueAsObject(Key)) : nullptr;
+    }
+}
+
+UBTTask_RequestAttackToken::UBTTask_RequestAttackToken()
+{
+    NodeName = "Request Attack Token";
+    BlackboardKey.AddObjectFilter(this, GET_MEMBER_NAME_CHECKED(UBTTask_RequestAttackToken, BlackboardKey), AActor::StaticClass());
+}
+
+EBTNodeResult::Type UBTTask_RequestAttackToken::ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory)
+{
+    APawn* Self = GetSelf(OwnerComp);
+    AActor* Target = GetTarget(OwnerComp, GetSelectedBlackboardKey());
+    USquadSubsystem* Squad = Self ? Self->GetWorld()->GetSubsystem<USquadSubsystem>() : nullptr;
+    return Squad && Squad->RequestToken(Self, Target) ? EBTNodeResult::Succeeded : EBTNodeResult::Failed;
+}
+
+UBTTask_FireBurst::UBTTask_FireBurst()
+{
+    NodeName = "Fire Burst";
+    INIT_TASK_NODE_NOTIFY_FLAGS();
+    bNotifyTick = true;
+    bNotifyTaskFinished = true;   // so OnTaskFinished releases the token however we end
+    BlackboardKey.AddObjectFilter(this, GET_MEMBER_NAME_CHECKED(UBTTask_FireBurst, BlackboardKey), AActor::StaticClass());
+}
+
+uint16 UBTTask_FireBurst::GetInstanceMemorySize() const
+{
+    return sizeof(FBurstMemory);
+}
+
+EBTNodeResult::Type UBTTask_FireBurst::ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory)
+{
+    APawn* Self = GetSelf(OwnerComp);
+    AActor* Target = GetTarget(OwnerComp, GetSelectedBlackboardKey());
+    const USquadSubsystem* Squad = Self ? Self->GetWorld()->GetSubsystem<USquadSubsystem>() : nullptr;
+    if (!Target || !Squad || !Squad->HasToken(Self))
+    {
+        return EBTNodeResult::Failed;   // no token, no shooting
+    }
+    OwnerComp.GetAIOwner()->SetFocus(Target);
+
+    FBurstMemory* Mem = CastInstanceNodeMemory<FBurstMemory>(NodeMemory);
+    Mem->ShotsLeft = FMath::RandRange(MinShots, MaxShots);
+    Mem->Cooldown = 0.25f;   // a short pause to "aim" before the first shot
+    return EBTNodeResult::InProgress;
+}
+
+void UBTTask_FireBurst::TickTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, float DeltaSeconds)
+{
+    FBurstMemory* Mem = CastInstanceNodeMemory<FBurstMemory>(NodeMemory);
+    Mem->Cooldown -= DeltaSeconds;
+    if (Mem->Cooldown > 0.f)
+    {
+        return;
+    }
+    if (Mem->ShotsLeft <= 0)
+    {
+        FinishLatentTask(OwnerComp, EBTNodeResult::Succeeded);
+        return;
+    }
+    FireOneShot(OwnerComp);
+    --Mem->ShotsLeft;
+    Mem->Cooldown = TimeBetweenShots;
+}
+
+void UBTTask_FireBurst::FireOneShot(UBehaviorTreeComponent& OwnerComp) const
+{
+    APawn* Self = GetSelf(OwnerComp);
+    AActor* Target = GetTarget(OwnerComp, GetSelectedBlackboardKey());
+    if (!Self || !Target)
+    {
+        return;
+    }
+    const FVector Muzzle = Self->GetActorLocation() + FVector(0.f, 0.f, MuzzleSocketHeight - 90.f);
+    const FVector Aim = Target->GetActorLocation() + FVector(0.f, 0.f, 40.f);   // chest height
+    const float Distance = FVector::Dist(Muzzle, Aim);
+
+    // Spread: wider far away and when the target moves fast; the player can dodge.
+    const float DistanceFactor = FMath::Clamp(Distance / 1000.f, 0.5f, 3.f);
+    const float MoveFactor = 1.f + Target->GetVelocity().Size2D() / 600.f;
+    const float HalfAngle = FMath::DegreesToRadians(BaseSpreadDegrees * DistanceFactor * MoveFactor);
+    const FVector Dir = FMath::VRandCone((Aim - Muzzle).GetSafeNormal(), HalfAngle);
+
+    FHitResult Hit;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(SoldierShot), false, Self);
+    const FVector End = Muzzle + Dir * Range;
+    if (Self->GetWorld()->LineTraceSingleByChannel(Hit, Muzzle, End, ECC_Visibility, Params) && Hit.GetActor())
+    {
+        UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Damage, Dir, Hit, OwnerComp.GetAIOwner(), Self, DamageType);
+    }
+    // Sound and muzzle flash would go here (lesson 4-5's effects), plus a noise event for hearing.
+}
+
+EBTNodeResult::Type UBTTask_FireBurst::AbortTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory)
+{
+    return EBTNodeResult::Aborted;   // OnTaskFinished still runs and releases the token
+}
+
+void UBTTask_FireBurst::OnTaskFinished(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory, EBTNodeResult::Type TaskResult)
+{
+    if (APawn* Self = GetSelf(OwnerComp))
+    {
+        if (USquadSubsystem* Squad = Self->GetWorld()->GetSubsystem<USquadSubsystem>())
+        {
+            Squad->ReleaseToken(Self);   // let someone else have a turn
+        }
+    }
+    if (AAIController* AI = OwnerComp.GetAIOwner())
+    {
+        AI->ClearFocus(EAIFocusPriority::Gameplay);
+    }
+    Super::OnTaskFinished(OwnerComp, NodeMemory, TaskResult);
+}
+```
+</Code>
+
+Releasing in `OnTaskFinished` (not only at the end of the burst) is the important detail: if the soldier is stunned, killed or interrupted by a higher-priority branch, the task is aborted, and a token kept by an aborted task would never come back.
+
+## <span class="sec-tag">Step 3</span>The soldier's tree
+
+<Steps title="BT_Soldier">
+
+1. Duplicate `BB_Guard` as `BB_Soldier`; add `CoverLocation` and `FlankLocation` (Vectors).
+2. In the perception controller from 6-3, when sight succeeds also call `GetWorld()->GetSubsystem<USquadSubsystem>()->ReportSighting(Actor, Actor->GetActorLocation())`, so the squad shares it.
+3. Build the tree (below). **Attack** runs only if the soldier gets a token. Otherwise it **takes cover** (EQS from 6-4), and one in four soldiers (a random **Cooldown** or a Blackboard `Role` key) runs the **Flank** query from 6-4's exercise.
+4. Place four soldiers and play. Watch the debugger: at most two fire at once; the others move.
+
+</Steps>
+
+<BP name="BT_Soldier" graph="Behavior Tree (as a list)" rows={[
+  ['ev:ROOT', 'fn:Selector'],
+  ['fn:Attack|if TargetActor Is Set|aborts Lower Priority', 'fn:Request Attack Token|TargetActor', 'fn:Run EQS|EQS_ShootFromCover → CoverLocation', 'fn:Move To|CoverLocation', 'fn:Fire Burst|TargetActor', 'fn:Wait|0.5–1.5 s'],
+  ['fn:Hold Cover|if TargetActor Is Set', 'fn:Run EQS|EQS_FindCover → CoverLocation', 'fn:Move To|CoverLocation', 'fn:Wait|1–2 s'],
+  ['fn:Flank|if Role == Flanker', 'fn:Run EQS|EQS_Flank → FlankLocation', 'fn:Move To|FlankLocation'],
+  ['fn:Search', 'fn:Move To|LastKnownLocation', 'fn:Look Around'],
+]} note="The token request is the first task of Attack: if the squad says no, the Sequence fails and the Selector tries Hold Cover. Wait times are random ranges so soldiers don't act in sync." />
+
+<Callout kind="tip" title="Fairness touches">
+Small tricks make AI feel fair: the first shot after spotting the player always misses, spread is bigger at the start of a burst, soldiers shout (a sound and a noise event) before throwing a grenade, and they aim at the chest rather than the head. None of it makes them dumber, just readable.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Everyone shoots at once | Token task missing or max too high | First task of Attack is Request Attack Token |
+| Nobody shoots after a while | Tokens never released | Release in `OnTaskFinished`; drop dead attackers |
+| Shots hit the shooter | Trace not ignoring self | Ignore `Self` in the query params |
+| All soldiers pick the same cover | Same query, same result | Random from best 25%, or claimed-cover context |
+| Soldiers move in lockstep | Fixed wait times | Random deviation on waits and service intervals |
+| Shots through walls | Wall ignores Visibility | Walls block Visibility; or use the Weapon channel |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does an attack token limit?', o:['Ammo','How many AIs may attack one target at once','Movement speed','Perception range'], a:1, w:'Tokens cap simultaneous attackers.'},
+  {q:'Why release the token in OnTaskFinished?', o:['Style','It runs however the task ends, including aborts, so tokens never leak','It\'s faster','Required by EQS'], a:1, w:'Aborted tasks would otherwise keep tokens forever.'},
+  {q:'Why are attackers stored as TWeakObjectPtr?', o:['Smaller','They become null when the soldier is destroyed instead of dangling','Required by TMap','For replication'], a:1, w:'Weak pointers detect destroyed actors safely.'},
+  {q:'Spread grows with the target\'s speed. Why?', o:['Physics requires it','So moving players are harder to hit, rewarding movement','To save traces','It doesn\'t'], a:1, w:'It\'s a deliberate fairness rule.'},
+  {q:'Request Attack Token fails. What happens in the Attack sequence?', o:['It waits','The sequence fails and the selector tries the next branch','The game crashes','It fires anyway'], a:1, w:'A failed task fails its Sequence.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Grenades flush you out
+
+If the player stays behind the same cover for 6 seconds, one soldier throws a grenade there.
+
+<details>
+<summary>Show a solution</summary>
+
+In the squad subsystem, track how long the last sighting position has stayed within 200 cm (compare new sightings to the old). Expose `GetCampingTime(Target)`. A service on soldiers writes it into a Float key. Add a **Grenade** branch above Attack: decorator `CampingTime > 6` and a **Cooldown** decorator of 10 s, tasks: request a separate "grenade token" (max 1), play a throw montage, spawn lesson 4-6's grenade with a lob arc towards `LastKnownLocation`, report a loud noise first ("Grenade!") so the player can react.
+</details>
+
+### 2. Suppression
+
+When the player shoots near a soldier, it should duck and stay in cover for a moment.
+
+<details>
+<summary>Show a solution</summary>
+
+When the player's hitscan trace (lesson 4-5) passes close to a soldier, report a hearing noise with tag `"Suppress"` at the closest point, or check soldiers within 150 cm of the trace line directly. The soldier's controller sets a Bool key `Suppressed` and clears it after 2 s with a timer. Add a top branch **Duck**: if `Suppressed`, aborts Lower Priority, play a crouch-in-cover state and wait. Suppression makes the player's fire useful even when it misses.
+</details>
+
+### 3. Difficulty
+
+Make one setting control Easy, Normal and Hard. What would you scale?
+
+<details>
+<summary>Show a solution</summary>
+
+A `UDifficultySettings` data asset (or the developer settings from lesson 3-8) with per-level values: `MaxAttackersPerTarget` (1 / 2 / 3), spread multiplier (1.5 / 1 / 0.7), damage multiplier, reaction time before the first shot, sight range, and how long they search. Read it in the squad subsystem's `Initialize` and in the fire task. Avoid making Hard just "more health": smarter timing (less spread, quicker flanks, more tokens) feels better than bullet sponges.
+</details>

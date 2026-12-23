@@ -1,0 +1,323 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "StateTree: a villager with a daily routine"
+sheet: i
+module: i5
+meta: about 2½ hours · after lesson 6-2 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "StateTree is Unreal's newer way to write AI: a hierarchy of states, each with tasks, chosen by conditions and changed by transitions and events. It reads like a state machine but nests like a Behavior Tree, and it's fast enough for crowds. You'll build a villager that works the fields by day, goes to the tavern when hungry and sleeps at night, with a clock and needs written in C++, a C++ StateTree task and evaluator, and a look at Smart Objects for 'use this chair'."
+video: q8aOl5TIho0
+videoNote: "A beginner-friendly introduction to StateTree in the editor. The second video goes into C++ tasks and evaluators, like the ones written in this lesson."
+more:
+  - 0iRcG55c2Tw
+next:
+  href: lessons/enemy-combat/
+  label: "Next: an enemy that fights back"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>States, tasks, transitions
+
+<Fig name="i5-statetree" wide caption="The root's <b>evaluators</b> provide the hour and the villager's hunger. Child states are tried <b>top to bottom</b>; the first whose <b>enter conditions</b> pass becomes active. Each state runs its <b>tasks</b>. When the state finishes, or a transition's condition or <b>event</b> fires, the tree selects again." />
+
+| Piece | Means |
+|---|---|
+| **State** | A node in the tree; can have child states. Active states form a path from the root |
+| **Task** | Runs while its state is active: Enter, Tick, Exit. Returns Running, Succeeded or Failed |
+| **Enter condition** | Must pass for the state to be chosen |
+| **Transition** | On state completed / succeeded / failed / an event / a tick condition → go to a state |
+| **Evaluator** | Runs for the whole tree and exposes values others bind to |
+| **Property binding** | Wire one node's output into another's input in the editor; no blackboard needed |
+| **Schema** | Says what context the tree has: for AI, the **Actor** and the **AI Controller** |
+
+<Callout kind="core" title="StateTree or Behavior Tree?">
+Both are fine. **Behavior Trees** are mature, well documented, great for reactive combat with decorators and aborts. **StateTree** is faster, uses typed bindings instead of string keys, is used by Mass for crowds, and suits "modes" (working, eating, sleeping). Many projects use Behavior Trees for combat and StateTree for ambient life. This course teaches both so you can choose.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>The world: a clock and needs
+
+<Code file="VillagerNeeds.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "VillagerNeeds.generated.h"
+
+// A game clock: one in-game hour every RealSecondsPerHour.
+UCLASS()
+class MYGAME_API UDayClockSubsystem : public UTickableWorldSubsystem
+{
+    GENERATED_BODY()
+
+public:
+    virtual void Tick(float DeltaTime) override;
+    virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UDayClockSubsystem, STATGROUP_Tickables); }
+
+    UFUNCTION(BlueprintPure, Category = "Clock") float GetHour() const { return Hour; }
+
+    float RealSecondsPerHour = 10.f;   // a 4-minute day while testing
+
+private:
+    float Hour = 7.f;
+};
+
+// Hunger rises over time; eating lowers it.
+UCLASS(ClassGroup = (AI), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UVillagerNeedsComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UVillagerNeedsComponent();
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+    UFUNCTION(BlueprintCallable, Category = "Needs") void Eat(float Amount) { Hunger = FMath::Max(0.f, Hunger - Amount); }
+    UFUNCTION(BlueprintPure, Category = "Needs") float GetHunger() const { return Hunger; }
+
+protected:
+    UPROPERTY(EditAnywhere, Category = "Needs") float Hunger = 20.f;
+    // Points per real second.
+    UPROPERTY(EditAnywhere, Category = "Needs") float HungerRate = 0.5f;
+};
+```
+</Code>
+
+<Code file="VillagerNeeds.cpp" on="Source/MyGame/Private">
+```cpp
+#include "VillagerNeeds.h"
+
+void UDayClockSubsystem::Tick(float DeltaTime)
+{
+    Super::Tick(DeltaTime);
+    Hour = FMath::Fmod(Hour + DeltaTime / RealSecondsPerHour, 24.f);
+}
+
+UVillagerNeedsComponent::UVillagerNeedsComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.TickInterval = 0.5f;
+}
+
+void UVillagerNeedsComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    Hunger = FMath::Min(100.f, Hunger + HungerRate * DeltaTime);
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 2</span>A C++ evaluator and task
+
+StateTree nodes are **structs**, not classes. Each has an **instance data** struct holding its inputs, outputs and per-agent state. The node itself is shared and `const`; everything that changes lives in the instance data.
+
+<Code file="VillagerStateTreeNodes.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "StateTreeTaskBase.h"
+#include "StateTreeEvaluatorBase.h"
+#include "StateTreeExecutionContext.h"
+#include "VillagerStateTreeNodes.generated.h"
+
+class AAIController;
+
+// ---- Evaluator: reads the clock and the villager's hunger every tick ----
+USTRUCT()
+struct FVillagerNeedsEvaluatorData
+{
+    GENERATED_BODY()
+
+    // "Context" properties bind automatically to the schema's Actor.
+    UPROPERTY(EditAnywhere, Category = "Context") TObjectPtr<AActor> Actor;
+
+    // "Output" properties can be bound to conditions and tasks in the editor.
+    UPROPERTY(EditAnywhere, Category = "Output") float Hour = 0.f;
+    UPROPERTY(EditAnywhere, Category = "Output") float Hunger = 0.f;
+    UPROPERTY(EditAnywhere, Category = "Output") bool bIsNight = false;
+};
+
+USTRUCT(meta = (DisplayName = "Villager Needs"))
+struct MYGAME_API FVillagerNeedsEvaluator : public FStateTreeEvaluatorCommonBase
+{
+    GENERATED_BODY()
+
+    using FInstanceDataType = FVillagerNeedsEvaluatorData;
+    virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
+    virtual void Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override;
+};
+
+// ---- Task: walk to an actor, succeed on arrival ----
+USTRUCT()
+struct FWalkToActorTaskData
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, Category = "Context") TObjectPtr<AAIController> AIController;
+    UPROPERTY(EditAnywhere, Category = "Input") TObjectPtr<AActor> Destination;
+    UPROPERTY(EditAnywhere, Category = "Parameter") float AcceptanceRadius = 80.f;
+};
+
+USTRUCT(meta = (DisplayName = "Walk To Actor"))
+struct MYGAME_API FWalkToActorTask : public FStateTreeTaskCommonBase
+{
+    GENERATED_BODY()
+
+    using FInstanceDataType = FWalkToActorTaskData;
+    virtual const UStruct* GetInstanceDataType() const override { return FInstanceDataType::StaticStruct(); }
+    virtual EStateTreeRunStatus EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+    virtual EStateTreeRunStatus Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const override;
+    virtual void ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const override;
+};
+```
+</Code>
+
+<Code file="VillagerStateTreeNodes.cpp" on="Source/MyGame/Private">
+```cpp
+#include "VillagerStateTreeNodes.h"
+#include "VillagerNeeds.h"
+#include "AIController.h"
+#include "Engine/World.h"
+
+void FVillagerNeedsEvaluator::Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const
+{
+    FInstanceDataType& Data = Context.GetInstanceData(*this);
+    if (const UDayClockSubsystem* Clock = Context.GetWorld()->GetSubsystem<UDayClockSubsystem>())
+    {
+        Data.Hour = Clock->GetHour();
+        Data.bIsNight = Data.Hour >= 22.f || Data.Hour < 6.f;
+    }
+    if (Data.Actor)
+    {
+        if (const UVillagerNeedsComponent* Needs = Data.Actor->FindComponentByClass<UVillagerNeedsComponent>())
+        {
+            Data.Hunger = Needs->GetHunger();
+        }
+    }
+}
+
+EStateTreeRunStatus FWalkToActorTask::EnterState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
+{
+    FInstanceDataType& Data = Context.GetInstanceData(*this);
+    if (!Data.AIController || !Data.Destination)
+    {
+        return EStateTreeRunStatus::Failed;
+    }
+    const EPathFollowingRequestResult::Type Result = Data.AIController->MoveToActor(Data.Destination, Data.AcceptanceRadius);
+    if (Result == EPathFollowingRequestResult::Failed)
+    {
+        return EStateTreeRunStatus::Failed;
+    }
+    return Result == EPathFollowingRequestResult::AlreadyAtGoal ? EStateTreeRunStatus::Succeeded : EStateTreeRunStatus::Running;
+}
+
+EStateTreeRunStatus FWalkToActorTask::Tick(FStateTreeExecutionContext& Context, const float DeltaTime) const
+{
+    FInstanceDataType& Data = Context.GetInstanceData(*this);
+    if (!Data.AIController || !Data.Destination)
+    {
+        return EStateTreeRunStatus::Failed;
+    }
+    const APawn* Pawn = Data.AIController->GetPawn();
+    const float Dist = Pawn ? FVector::Dist2D(Pawn->GetActorLocation(), Data.Destination->GetActorLocation()) : 0.f;
+    return Dist <= Data.AcceptanceRadius + 20.f ? EStateTreeRunStatus::Succeeded : EStateTreeRunStatus::Running;
+}
+
+void FWalkToActorTask::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
+{
+    // If something else (a transition on hunger) pulls us out mid-walk, stop walking.
+    FInstanceDataType& Data = Context.GetInstanceData(*this);
+    if (Data.AIController)
+    {
+        Data.AIController->StopMovement();
+    }
+}
+```
+</Code>
+
+Add `"StateTreeModule"` and `"GameplayStateTreeModule"` to `Build.cs`, and enable the **StateTree** and **GameplayStateTree** plugins (Edit > Plugins).
+
+## <span class="sec-tag">Step 3</span>Build the tree
+
+<Steps title="ST_Villager">
+
+1. Create `BP_VillagerController` (an **AIController**) and add a **StateTreeAI** component. Create `BP_Villager` (a character with the Mannequin, **Villager Needs** component) and set its AI controller to it.
+2. Right-click > **Artificial Intelligence > StateTree**, pick schema **StateTree AI Component**, name it `ST_Villager`. Set it on the controller's StateTreeAI component.
+3. On the root, add the evaluator **Villager Needs**. Its **Actor** binds to the schema's Actor automatically (Context category).
+4. Add three child states in this order: **Sleep**, **Eat**, **Work**. Order is priority: the first whose enter conditions pass wins.
+5. **Sleep**: enter condition **Bool Compare**, left side bound to *Villager Needs > Is Night*, equals true. Tasks: **Walk To Actor** (Destination: a `Bed` actor you place and expose as a StateTree **parameter**), then a **Play Animation** or **Delay** task for sleeping.
+6. **Eat**: enter condition **Float Compare**: *Hunger* > 70. Tasks: Walk To Actor (Tavern), then a Blueprint task that calls **Eat 80**.
+7. **Work**: no condition. Tasks: Walk To Actor (Field), then **Delay** 20 s.
+8. On each state, add a transition **On State Completed → Root** so it reselects. On **Work**, also add a **Tick** transition: *Is Night* or *Hunger* > 70 → **Root**, so the villager stops working mid-task.
+9. Play and watch: the **StateTree Debugger** (Window > StateTree Debugger, or the **Debug** tab in the asset) shows the active states and transitions as they happen.
+
+</Steps>
+
+<BP name="ST_Villager" graph="StateTree (outline)" rows={[
+  ['ev:Root|evaluator: Villager Needs', 'fn:Sleep|if Is Night', 'fn:Walk To Actor|Bed', 'fn:Delay|sleep'],
+  ['fn:Eat|if Hunger > 70', 'fn:Walk To Actor|Tavern', 'fn:Eat|80'],
+  ['fn:Work|otherwise', 'fn:Walk To Actor|Field', 'fn:Delay|20 s'],
+]} note="Bindings replace blackboard keys: <b>Hunger</b> flows straight from the evaluator into the Eat condition, and the editor checks the types." />
+
+## <span class="sec-tag">Smart Objects</span>"Use the stool", without hard-coding it
+
+Placing a "Bed" actor per villager works for one villager. For a village, use **Smart Objects**: a **Smart Object** component on the stool, bench or bed, with a **definition** asset describing its slots ("one person sits here, facing this way") and behaviour (an animation, how long). AIs find free slots with a query (by gameplay tags, within a radius), **claim** one so nobody else takes it, walk to it and **use** it. StateTree has built-in tasks for finding, claiming and using Smart Objects. Lesson 6-6's exercise and the capstone in Sheet 10 use them for cover points.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Tree doesn't start | No StateTreeAI component, or schema mismatch | Use **StateTree AI Component** schema; set **Start Logic Automatically** |
+| Context properties empty | Wrong category name, or type not provided by the schema | Category **Context**; types Actor / AIController |
+| State never chosen | Enter condition binding wrong | Check bindings; watch values in the debugger |
+| Villager keeps working at night | Work has no tick transition | Add a transition on *Is Night* from Work |
+| Two villagers share a walk target value | Data kept in the node struct | Everything that changes goes in instance data |
+| Task stays Running forever | Never returns Succeeded/Failed | Check arrival; handle failure |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which state becomes active among siblings?', o:['The last one','The first (top to bottom) whose enter conditions pass','A random one','The one with most tasks'], a:1, w:'Selection goes in order, like a priority list.'},
+  {q:'What is an evaluator for?', o:['Ending the tree','Computing values for the whole tree that conditions and tasks can bind to','Moving the AI','Saving the game'], a:1, w:'Evaluators provide data, updated every tick.'},
+  {q:'Why does a StateTree task keep its data in an instance data struct?', o:['Required syntax only','The task struct is shared and const; per-agent data must live elsewhere','For networking','For Blueprints'], a:1, w:'Like BT node memory, instance data is per agent.'},
+  {q:'How does a property in category Context get its value?', o:['You set it in code','It binds automatically to a matching item from the schema','It\'s always null','From the Blackboard'], a:1, w:'The schema provides context objects such as the Actor and AI Controller.'},
+  {q:'A villager should stop working the moment it gets hungry. Use…', o:['A longer Delay','A tick transition on the Work state with a hunger condition','A second tree','An event dispatcher only'], a:1, w:'Transitions can fire while a state is running.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. React to the player
+
+If the player comes within 300 cm, the villager should stop and greet them, then go back to what it was doing.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `DistanceToPlayer` to the evaluator's output (get the player pawn with `UGameplayStatics::GetPlayerPawn`). Add a **Greet** state **above** Sleep, Eat and Work with the enter condition `DistanceToPlayer < 300`, and tasks: face the player (set focus), play a wave montage, **Delay** 2 s. Give Work, Eat and Sleep a tick transition `DistanceToPlayer < 300 → Greet`. Greet's **On Completed** goes to **Root**, which picks whichever routine state now applies, so the villager resumes naturally. Add a cooldown (a time-since-last-greet output) so it doesn't wave every second.
+</details>
+
+### 2. Events instead of polling
+
+The bell rings at noon; every villager should go to the square. Use an event, not a tick condition.
+
+<details>
+<summary>Show a solution</summary>
+
+Create a gameplay tag `Village.Bell`. When the clock passes 12, the subsystem finds villagers' controllers (keep a registry, or `GetAllActorsOfClass` once) and calls `StateTreeAIComponent->SendStateTreeEvent(FStateTreeEvent(Tag))`. In the tree, add a **Gather** state and, on the root or on Work and Eat, a transition **On Event** `Village.Bell` → Gather. Events are cheap: nothing is checked every tick, and the transition fires the moment the bell rings.
+</details>
+
+### 3. The same villager as a Behavior Tree
+
+Sketch the same behaviour as a Behavior Tree. Which is clearer?
+
+<details>
+<summary>Show a solution</summary>
+
+A Selector with three Sequences: Sleep (decorator: `IsNight` Blackboard bool, aborts Both), Eat (decorator: `Hunger > 70` via a Blackboard float compare, aborts Both), Work. A service on the root writes `IsNight` and `Hunger` into the Blackboard every second. It works, but you now maintain string keys and a service that copies data; the StateTree version binds the evaluator's outputs directly and shows "mode" clearly. For this kind of schedule, StateTree reads better; for twitchy combat with many interrupts, many find Behavior Trees clearer.
+</details>
