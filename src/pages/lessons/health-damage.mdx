@@ -1,0 +1,387 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Health, damage and death"
+sheet: g
+module: g4
+meta: about 2 hours · after lesson 4-3 · 3 C++ files · 5-question quiz · 3 exercises
+lede: "Almost every game needs things that can be hurt. You'll use Unreal's built-in damage pipeline (ApplyDamage on one side, OnTakeAnyDamage on the other) and write one health component that works on the player, an enemy and a breakable crate. It handles damage types and resistances, a moment of invulnerability after a hit, regeneration, fall damage, and death with a respawn through the Game Mode from lesson 4-1."
+video: RFkGoY_M6ew
+videoNote: "A health system built as part of the game framework, with damage applied and received through the engine's own functions. This lesson does the same in a reusable C++ component, then adds resistances, regeneration and fall damage."
+next:
+  href: lessons/hitscan-weapons/
+  label: "Next: a hitscan gun with line traces"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Senders and receivers
+
+<Fig name="g4-damage" wide caption="Whoever causes damage calls <b>ApplyDamage</b> on the target. The engine calls the target's <b>TakeDamage</b>, which broadcasts <b>OnTakeAnyDamage</b>. The health component listens, changes health, and announces what happened. Everything else (bars, effects, death) listens to the component." />
+
+Unreal's damage functions are the common language between weapons and targets:
+
+| Function | Use for |
+|---|---|
+| `UGameplayStatics::ApplyDamage(Target, Amount, InstigatorController, Causer, DamageTypeClass)` | Plain damage: a punch, a trap |
+| `ApplyPointDamage(...)` | Damage with a hit location and direction: bullets (lesson 4-5) |
+| `ApplyRadialDamage(...)`, `ApplyRadialDamageWithFalloff(...)` | Explosions (lesson 4-6) |
+
+On the receiving side, every actor has `TakeDamage` (you can override it) and three events: **OnTakeAnyDamage**, **OnTakePointDamage** and **OnTakeRadialDamage**. A weapon never needs to know whether it hit a player, a zombie or a barrel. That's the whole idea.
+
+<Callout kind="core" title="Instigator and causer">
+The **causer** is the thing that did the damage (the bullet, the grenade, the lava). The **instigator** is the *controller* responsible (the player who threw the grenade). Kill credit uses the instigator; knockback direction uses the causer. Passing both correctly now saves confusion in multiplayer later.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Damage types
+
+A **damage type** is a class, usually empty, that says what kind of damage it is: fire, fall, explosive, poison. Make them as Blueprints (**Blueprint Class > DamageType**) or tiny C++ classes. Then health can respond differently: fire-resistant armour, no fall damage for a cat, and so on.
+
+<Code file="MyDamageTypes.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/DamageType.h"
+#include "MyDamageTypes.generated.h"
+
+UCLASS() class MYGAME_API UDamageType_Fire      : public UDamageType { GENERATED_BODY() };
+UCLASS() class MYGAME_API UDamageType_Fall      : public UDamageType { GENERATED_BODY() };
+UCLASS() class MYGAME_API UDamageType_Explosive : public UDamageType { GENERATED_BODY() };
+```
+</Code>
+
+## <span class="sec-tag">Step 2</span>The health component
+
+<Code file="HealthComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "HealthComponent.generated.h"
+
+class UDamageType;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnHealthChanged, float, NewHealth, float, MaxHealth, float, Delta);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnDied, AActor*, DeadActor, AController*, Killer);
+
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UHealthComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UHealthComponent();
+
+    UFUNCTION(BlueprintPure, Category = "Health") float GetHealth() const { return Health; }
+    UFUNCTION(BlueprintPure, Category = "Health") float GetMaxHealth() const { return MaxHealth; }
+    UFUNCTION(BlueprintPure, Category = "Health") bool IsDead() const { return bDead; }
+
+    // Heal by an amount (no effect when dead). Returns how much was actually restored.
+    UFUNCTION(BlueprintCallable, Category = "Health")
+    float Heal(float Amount);
+
+    // Back to full health and alive (for respawning in place, or a revive).
+    UFUNCTION(BlueprintCallable, Category = "Health")
+    void ResetHealth();
+
+    // Set health directly, e.g. when loading a save (lesson 4-8). Doesn't kill.
+    UFUNCTION(BlueprintCallable, Category = "Health")
+    void SetHealth(float NewHealth);
+
+    UPROPERTY(BlueprintAssignable, Category = "Health") FOnHealthChanged OnHealthChanged;
+    UPROPERTY(BlueprintAssignable, Category = "Health") FOnDied OnDied;
+
+protected:
+    virtual void BeginPlay() override;
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+    UPROPERTY(EditAnywhere, Category = "Health", meta = (ClampMin = "1"))
+    float MaxHealth = 100.f;
+
+    // Seconds of invulnerability after taking damage; 0 = none.
+    UPROPERTY(EditAnywhere, Category = "Health", meta = (ClampMin = "0", Units = "s"))
+    float InvulnerableAfterHit = 0.f;
+
+    // Health per second, after RegenDelay seconds without damage. 0 = no regeneration.
+    UPROPERTY(EditAnywhere, Category = "Health|Regen", meta = (ClampMin = "0"))
+    float RegenPerSecond = 0.f;
+
+    UPROPERTY(EditAnywhere, Category = "Health|Regen", meta = (ClampMin = "0", Units = "s"))
+    float RegenDelay = 4.f;
+
+    // Damage multipliers by type: 0 = immune, 0.5 = half, 2 = double. Missing types take full damage.
+    UPROPERTY(EditAnywhere, Category = "Health")
+    TMap<TSubclassOf<UDamageType>, float> DamageMultipliers;
+
+private:
+    UPROPERTY(VisibleInstanceOnly, Category = "Health")
+    float Health = 0.f;
+
+    bool bDead = false;
+    float LastHitTime = -1000.f;
+
+    UFUNCTION()
+    void HandleAnyDamage(AActor* DamagedActor, float Damage, const UDamageType* DamageType,
+                         AController* InstigatedBy, AActor* DamageCauser);
+
+    float Now() const;
+};
+```
+</Code>
+
+<Code file="HealthComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "HealthComponent.h"
+#include "GameFramework/Actor.h"
+#include "GameFramework/DamageType.h"
+#include "Engine/World.h"
+
+UHealthComponent::UHealthComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;     // only for regeneration
+    PrimaryComponentTick.bStartWithTickEnabled = false;
+    PrimaryComponentTick.TickInterval = 0.1f;     // ten times a second is plenty
+}
+
+void UHealthComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    Health = MaxHealth;
+    bDead = false;
+
+    if (AActor* Owner = GetOwner())
+    {
+        Owner->OnTakeAnyDamage.AddDynamic(this, &UHealthComponent::HandleAnyDamage);
+    }
+    SetComponentTickEnabled(RegenPerSecond > 0.f);
+}
+
+float UHealthComponent::Now() const
+{
+    return GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+}
+
+void UHealthComponent::HandleAnyDamage(AActor* DamagedActor, float Damage, const UDamageType* DamageType,
+                                       AController* InstigatedBy, AActor* DamageCauser)
+{
+    if (bDead || Damage <= 0.f)
+    {
+        return;
+    }
+    if (InvulnerableAfterHit > 0.f && Now() - LastHitTime < InvulnerableAfterHit)
+    {
+        return;                                 // still flashing from the last hit
+    }
+
+    // Look up this damage type's multiplier (default 1).
+    float Multiplier = 1.f;
+    if (DamageType)
+    {
+        if (const float* Found = DamageMultipliers.Find(DamageType->GetClass()))
+        {
+            Multiplier = *Found;
+        }
+    }
+    const float Applied = Damage * Multiplier;
+    if (Applied <= 0.f)
+    {
+        return;                                 // immune
+    }
+
+    LastHitTime = Now();
+    const float Old = Health;
+    Health = FMath::Clamp(Health - Applied, 0.f, MaxHealth);
+    OnHealthChanged.Broadcast(Health, MaxHealth, Health - Old);
+
+    if (Health <= 0.f)
+    {
+        bDead = true;
+        SetComponentTickEnabled(false);
+        OnDied.Broadcast(GetOwner(), InstigatedBy);
+    }
+}
+
+float UHealthComponent::Heal(float Amount)
+{
+    if (bDead || Amount <= 0.f)
+    {
+        return 0.f;
+    }
+    const float Old = Health;
+    Health = FMath::Min(Health + Amount, MaxHealth);
+    if (Health != Old)
+    {
+        OnHealthChanged.Broadcast(Health, MaxHealth, Health - Old);
+    }
+    return Health - Old;
+}
+
+void UHealthComponent::ResetHealth()
+{
+    bDead = false;
+    Health = MaxHealth;
+    OnHealthChanged.Broadcast(Health, MaxHealth, 0.f);
+    SetComponentTickEnabled(RegenPerSecond > 0.f);
+}
+
+void UHealthComponent::SetHealth(float NewHealth)
+{
+    const float Old = Health;
+    Health = FMath::Clamp(NewHealth, 1.f, MaxHealth);
+    bDead = false;
+    OnHealthChanged.Broadcast(Health, MaxHealth, Health - Old);
+}
+
+void UHealthComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+    if (!bDead && Health < MaxHealth && Now() - LastHitTime >= RegenDelay)
+    {
+        Heal(RegenPerSecond * DeltaTime);
+    }
+}
+```
+</Code>
+
+Read it with these in mind:
+
+- The component **listens to its owner's** `OnTakeAnyDamage`. That fires for every kind of damage (point and radial included), so one handler covers all weapons.
+- **Death fires once.** `bDead` stops more damage, more `OnDied` broadcasts, and healing a corpse.
+- **Regeneration ticks at 10 Hz** and only when it's switched on. `TickInterval` is a cheap way to make something tick less often than every frame.
+- **Resistances are a map** from damage type class to multiplier, editable in Details. A fire elemental sets `DamageType_Fire` to 0.
+- `GetWorld()->GetTimeSeconds()` is game time: it pauses with the game and slows with time dilation, which is what you want for invulnerability.
+
+<Callout kind="unity" title="Coming from Unity?">
+In Unity you'd usually write an `IDamageable` interface and call `TakeDamage` on whatever you hit. Unreal has that built into every actor, with damage types and instigators, so you only write the receiving side. You can still add your own interface if you need more information than the engine passes.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Three owners, three reactions
+
+**The player.** Add **Health** to `BP_Hero` (or `BP_FPSCharacter`) with Max Health 100, Invulnerable After Hit 0.5, Regen 8 per second after 4 seconds. Then tell the Game Mode when you die:
+
+<BP name="BP_Hero" graph="Event Graph" rows={[
+  ['ev:On Died (Health)|Dead Actor|Killer', 'fn:Disable Input|Player Controller: Get Player Controller', 'fn:Get Game Mode', 'fn:Cast To ArenaGameMode', 'fn:Pawn Killed|Victim: self|Killer: Killer'],
+  ['ev:On Health Changed (Health)|New Health|Max Health|Delta', 'flow:Branch|Delta < 0', 'fn:Start Camera Shake|CS_Hit|Scale: abs(Delta) / 20'],
+]} note="Select the <b>Health</b> component, then press <b>+</b> next to <b>On Died</b> in Details to get this event. The Game Mode from lesson 4-1 handles the score and the respawn." />
+
+**A crate.** Add **Health** to `BP_Crate` with Max Health 30. On Died: spawn a breaking sound and a loot roll (lesson 3-4), then **Destroy Actor**.
+
+**An enemy dummy.** Make `BP_TargetDummy`: a mesh and **Health** (Max 200, Regen 50 per second after 2 seconds) and a **Text Render** component showing the health. Bind **On Health Changed** to update the text. It's the target for lesson 4-5's gun.
+
+## <span class="sec-tag">Step 4</span>Something to hurt you
+
+A damage volume for testing: a box that hurts whatever stands in it, twice a second.
+
+<BP name="BP_FireFloor" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Set Timer by Event|Time: 0.5|Looping: true|Event: Burn'],
+  ['ev:Custom Event Burn', 'fn:Get Overlapping Actors|Class Filter: Pawn', 'flow:For Each Loop', 'fn:Apply Damage|Damaged Actor: Array Element|Base Damage: 10|Damage Type Class: DamageType_Fire'],
+]} note="Give a fire-proof enemy <b>Damage Multipliers</b> {DamageType_Fire: 0} and walk both across: you burn, it doesn't." />
+
+## <span class="sec-tag">Step 5</span>Fall damage
+
+The movement component knows how fast you were falling when you land. Override `Landed` on the character, or in Blueprints use **Event On Landed** and read the velocity *before* the landing zeroed it:
+
+<Code file="FallDamage.cpp" on="add to HeroCharacter (lesson 4-2)" check="skip">
+```cpp
+// HeroCharacter.h:  virtual void Landed(const FHitResult& Hit) override;
+//                   UPROPERTY(EditDefaultsOnly, Category = "Hero|Fall") float SafeFallSpeed = 1100.f;
+//                   UPROPERTY(EditDefaultsOnly, Category = "Hero|Fall") float DamagePerExtraSpeed = 0.12f;
+
+void AHeroCharacter::Landed(const FHitResult& Hit)
+{
+    Super::Landed(Hit);
+
+    // Velocity still holds the falling speed when Landed runs.
+    const float FallSpeed = -GetVelocity().Z;
+    if (FallSpeed > SafeFallSpeed)
+    {
+        const float Damage = (FallSpeed - SafeFallSpeed) * DamagePerExtraSpeed;
+        UGameplayStatics::ApplyDamage(this, Damage, GetController(), this, UDamageType_Fall::StaticClass());
+    }
+}
+```
+</Code>
+
+With gravity scale 1.6 from lesson 4-2, 1100 cm/s means a fall of about 3.9 m before any damage (v² ÷ 2g, with g = 980 × 1.6); tune `SafeFallSpeed` by jumping off things and watching the log. Passing `UDamageType_Fall` means a character with a parachute or a cat can set its multiplier to 0.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Damage does nothing | Target has **Can Be Damaged** off, or no health component | Turn it on (it's on by default); add the component |
+| `HandleAnyDamage` never runs | Not a `UFUNCTION()`, or bound before the owner existed | Add the macro; bind in BeginPlay |
+| Dies twice, or Game Mode counts two kills | No dead flag | Return early when `bDead` |
+| Resistance ignored | Map key is a parent class, or the damage was applied with no type | Match the exact class; pass a type when applying |
+| Regen never starts | Tick disabled | Enable it when `RegenPerSecond > 0`; check `TickInterval` |
+| Fall damage on every small hop | Threshold too low, or measuring after the landing | Read velocity in `Landed`; raise `SafeFallSpeed` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which event fires for point, radial and plain damage alike?', o:['OnTakePointDamage','OnTakeAnyDamage','OnActorHit','OnDestroyed'], a:1, w:'Any-damage covers every kind; the specific ones add hit or origin information.'},
+  {q:'Who should get credit for a grenade kill?', o:['The grenade (causer)','The thrower\'s controller (instigator)','The damage type','Nobody'], a:1, w:'The instigator is the controller responsible.'},
+  {q:'How does this component make a fire elemental immune to fire?', o:['A bool bFireImmune','A Damage Multipliers entry for DamageType_Fire set to 0','By overriding ApplyDamage','By hiding it'], a:1, w:'Multipliers per damage type class: 0 means immune.'},
+  {q:'Why a bDead flag?', o:['For the animation','So death fires once and later damage and heals are ignored','To save memory','It\'s required by the engine'], a:1, w:'Without it, every extra bullet into a corpse would broadcast OnDied again.'},
+  {q:'Why tick the regeneration at 0.1 s intervals?', o:['It\'s more accurate','Health regen doesn\'t need every frame, and ticking less costs less','The engine requires it','To sync with the network'], a:1, w:'TickInterval reduces cost for things that change slowly.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Armour
+
+Add an `Armour` value that absorbs 60% of damage until it runs out, after resistances.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `UPROPERTY(EditAnywhere, Category = "Health") float Armour = 50.f;` and in `HandleAnyDamage`, after computing `Applied`:
+
+```cpp
+float ToHealth = Applied;
+if (Armour > 0.f)
+{
+    const float Absorbed = FMath::Min(Armour, Applied * 0.6f);
+    Armour -= Absorbed;
+    ToHealth -= Absorbed;
+    OnArmourChanged.Broadcast(Armour);
+}
+Health = FMath::Clamp(Health - ToHealth, 0.f, MaxHealth);
+```
+
+Order matters: resistances first (fire is halved), then armour (absorbs part of what's left). Add an `OnArmourChanged` delegate so the HUD can show it. Fall damage usually bypasses armour; check `DamageType` and skip the armour step for `UDamageType_Fall`.
+</details>
+
+### 2. Headshots
+
+Bullets that hit the head bone should do double damage. Which damage event do you need, and why?
+
+<details>
+<summary>Show a solution</summary>
+
+**OnTakePointDamage**, because it carries the **bone name** of the hit:
+
+```cpp
+UFUNCTION()
+void HandlePointDamage(AActor* Damaged, float Damage, AController* Instigator, FVector HitLocation,
+                       UPrimitiveComponent* HitComponent, FName BoneName, FVector ShotDirection,
+                       const UDamageType* Type, AActor* Causer);
+```
+
+But `OnTakeAnyDamage` *also* fires for that same hit, so doing both would count it twice. A common solution: override the character's `TakeDamage`, check whether the event is a point damage event, and scale the damage before calling `Super::TakeDamage`, which then broadcasts `OnTakeAnyDamage` with the boosted number. Lesson 4-5 applies point damage with the hit result, so `BoneName` will be filled in for skeletal meshes with a physics asset.
+</details>
+
+### 3. Damage numbers
+
+When the target dummy is hurt, show the damage as a number floating up from where it was hit. What information does the health component lack, and how would you get it?
+
+<details>
+<summary>Show a solution</summary>
+
+`OnHealthChanged` gives the amount but not the **location**. Options: bind the dummy to `OnTakePointDamage` as well (it has `HitLocation`), or add the location to your own delegate by handling point damage in the component. Then spawn a small actor with a **Text Render** (or a widget component, Sheet 7) at that location, move it up over a second with a Timeline, and destroy it. Pool them (lesson 3-5) if you expect hundreds a second.
+</details>

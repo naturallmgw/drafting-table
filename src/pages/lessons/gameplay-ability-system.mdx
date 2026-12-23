@@ -1,0 +1,471 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "The Gameplay Ability System"
+sheet: g
+module: g9
+meta: about 3 hours · after lesson 4-8 · 6 C++ files · 4 effect assets · 5-question quiz · 3 exercises
+lede: "The Gameplay Ability System (GAS) is the framework Epic uses for abilities in Fortnite and its sample games: dashes, spells, buffs, cooldowns, costs and status effects, all described with the same few pieces and ready for multiplayer. It takes more setup than a health component, so you'll learn what each piece is for and when GAS is worth it, then build a dash that costs stamina and has a cooldown, and a healing potion, the GAS way."
+video: Tajm3wrzZ_w
+videoNote: "A from-scratch setup of GAS in a recent engine version: the component, an attribute set, a first ability and effect. This lesson follows the same order and explains why each piece exists."
+next:
+  href: lessons/skeletal-meshes/
+  label: "Next sheet: skeletal meshes and sockets"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Four kinds of thing, one component
+
+<Fig name="g9-gas" wide caption="The <b>Ability System Component</b> owns everything. <b>Attributes</b> are the numbers. <b>Abilities</b> are things you do, which check tags, pay costs and start cooldowns. <b>Effects</b> change attributes and tags, instantly, for a while, or forever. <b>Cues</b> are the visual and sound side, kept separate from the rules." />
+
+| Piece | Is | Example |
+|---|---|---|
+| **Ability System Component** (ASC) | The hub on an actor | One per character |
+| **Attribute Set** | A class of float attributes | Health, MaxHealth, Stamina |
+| **Gameplay Ability** | Something an actor can do | Dash, Fireball, Drink potion |
+| **Gameplay Effect** (GE) | A change: instant, with a duration, or infinite; can repeat on a period | Heal +40, Stamina −25, 1.5 s cooldown, regen +1.5 every 0.1 s |
+| **Gameplay Tags** | State and categories (lesson 3-7) | `State.Dashing`, `Cooldown.Dash` |
+| **Gameplay Cue** | Cosmetic response to a tag | `GameplayCue.Heal` plays a sparkle |
+
+The win is that rules become **data**. "A dash costs 25 stamina and has a 1.5 s cooldown, and you can't dash while stunned" is three assets and a tag, not code. In multiplayer, GAS predicts abilities on the client and fixes them up from the server, which is hard to write yourself.
+
+<Callout kind="warn" title="Is GAS worth it?">
+For a game with a sprint button and a health bar: **no**, the components from lessons 4-2 and 4-4 are simpler. For a game with many abilities, buffs and debuffs, stacking effects, or multiplayer abilities: **yes**, it pays back its setup cost quickly. This lesson is the minimum to see whether it suits your game.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Turn it on
+
+<Steps title="Plugin and modules">
+
+1. **Edit > Plugins**, search **Gameplay Abilities**, tick it, restart.
+2. In `MyGame.Build.cs`, add `"GameplayAbilities"`, `"GameplayTags"` and `"GameplayTasks"` to the dependencies.
+3. In **Project Settings > Gameplay Tags**, add `State.Dashing`, `Cooldown.Dash` and `GameplayCue.Heal` (or define them natively, lesson 3-7).
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>An attribute set
+
+Attributes are `FGameplayAttributeData` properties, each with a **base value** (permanent) and a **current value** (base plus active temporary effects). The accessor macros generate getters and setters; most projects define one macro that bundles them.
+
+<Code file="HeroAttributeSet.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "AttributeSet.h"
+#include "AbilitySystemComponent.h"
+#include "HeroAttributeSet.generated.h"
+
+// The usual helper: GetHealth(), SetHealth(), InitHealth() and GetHealthAttribute().
+#define ATTRIBUTE_ACCESSORS(ClassName, PropertyName) \
+    GAMEPLAYATTRIBUTE_PROPERTY_GETTER(ClassName, PropertyName) \
+    GAMEPLAYATTRIBUTE_VALUE_GETTER(PropertyName) \
+    GAMEPLAYATTRIBUTE_VALUE_SETTER(PropertyName) \
+    GAMEPLAYATTRIBUTE_VALUE_INITTER(PropertyName)
+
+UCLASS()
+class MYGAME_API UHeroAttributeSet : public UAttributeSet
+{
+    GENERATED_BODY()
+
+public:
+    UHeroAttributeSet();
+
+    // Clamp the current value whenever anything is about to change it.
+    virtual void PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue) override;
+
+    // After an instant effect changes a base value: clamp it, react to death.
+    virtual void PostGameplayEffectExecute(const FGameplayEffectModCallbackData& Data) override;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes") FGameplayAttributeData Health;
+    ATTRIBUTE_ACCESSORS(UHeroAttributeSet, Health)
+
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes") FGameplayAttributeData MaxHealth;
+    ATTRIBUTE_ACCESSORS(UHeroAttributeSet, MaxHealth)
+
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes") FGameplayAttributeData Stamina;
+    ATTRIBUTE_ACCESSORS(UHeroAttributeSet, Stamina)
+
+    UPROPERTY(BlueprintReadOnly, Category = "Attributes") FGameplayAttributeData MaxStamina;
+    ATTRIBUTE_ACCESSORS(UHeroAttributeSet, MaxStamina)
+};
+```
+</Code>
+
+<Code file="HeroAttributeSet.cpp" on="Source/MyGame/Private">
+```cpp
+#include "HeroAttributeSet.h"
+#include "GameplayEffectExtension.h"
+
+UHeroAttributeSet::UHeroAttributeSet()
+{
+    InitMaxHealth(100.f);
+    InitHealth(100.f);
+    InitMaxStamina(100.f);
+    InitStamina(100.f);
+}
+
+void UHeroAttributeSet::PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue)
+{
+    Super::PreAttributeChange(Attribute, NewValue);
+
+    if (Attribute == GetHealthAttribute())
+    {
+        NewValue = FMath::Clamp(NewValue, 0.f, GetMaxHealth());
+    }
+    else if (Attribute == GetStaminaAttribute())
+    {
+        NewValue = FMath::Clamp(NewValue, 0.f, GetMaxStamina());
+    }
+}
+
+void UHeroAttributeSet::PostGameplayEffectExecute(const FGameplayEffectModCallbackData& Data)
+{
+    Super::PostGameplayEffectExecute(Data);
+
+    // PreAttributeChange clamps what you see; base values need clamping here too.
+    if (Data.EvaluatedData.Attribute == GetHealthAttribute())
+    {
+        SetHealth(FMath::Clamp(GetHealth(), 0.f, GetMaxHealth()));
+    }
+    else if (Data.EvaluatedData.Attribute == GetStaminaAttribute())
+    {
+        SetStamina(FMath::Clamp(GetStamina(), 0.f, GetMaxStamina()));
+    }
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 3</span>A character with an ASC
+
+The character owns the component and the attribute set, implements `IAbilitySystemInterface` so GAS can find the component, and grants its starting abilities and effects once it's possessed.
+
+<Code file="GASCharacter.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Character.h"
+#include "AbilitySystemInterface.h"
+#include "GASCharacter.generated.h"
+
+class UAbilitySystemComponent;
+class UHeroAttributeSet;
+class UGameplayAbility;
+class UGameplayEffect;
+
+UCLASS()
+class MYGAME_API AGASCharacter : public ACharacter, public IAbilitySystemInterface
+{
+    GENERATED_BODY()
+
+public:
+    AGASCharacter();
+
+    virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override { return AbilitySystem; }
+
+    // Bound to input: try to run the dash ability. GAS checks tags, cost and cooldown.
+    UFUNCTION(BlueprintCallable, Category = "GAS") bool TryDash();
+
+    // Drink a potion: apply the heal effect to ourselves.
+    UFUNCTION(BlueprintCallable, Category = "GAS") void DrinkPotion();
+
+    UFUNCTION(BlueprintPure, Category = "GAS") float GetHealth() const;
+    UFUNCTION(BlueprintPure, Category = "GAS") float GetStamina() const;
+
+protected:
+    virtual void PossessedBy(AController* NewController) override;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "GAS")
+    TObjectPtr<UAbilitySystemComponent> AbilitySystem;
+
+    UPROPERTY()
+    TObjectPtr<UHeroAttributeSet> Attributes;
+
+    // Abilities granted at start (set in the Blueprint child: GA_Dash).
+    UPROPERTY(EditDefaultsOnly, Category = "GAS")
+    TArray<TSubclassOf<UGameplayAbility>> StartingAbilities;
+
+    // Effects applied at start (e.g. GE_StaminaRegen, an infinite periodic effect).
+    UPROPERTY(EditDefaultsOnly, Category = "GAS")
+    TArray<TSubclassOf<UGameplayEffect>> StartingEffects;
+
+    UPROPERTY(EditDefaultsOnly, Category = "GAS") TSubclassOf<UGameplayAbility> DashAbility;
+    UPROPERTY(EditDefaultsOnly, Category = "GAS") TSubclassOf<UGameplayEffect> PotionEffect;
+
+private:
+    bool bGranted = false;
+};
+```
+</Code>
+
+<Code file="GASCharacter.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GASCharacter.h"
+#include "HeroAttributeSet.h"
+#include "AbilitySystemComponent.h"
+#include "Abilities/GameplayAbility.h"
+#include "GameplayEffect.h"
+
+AGASCharacter::AGASCharacter()
+{
+    AbilitySystem = CreateDefaultSubobject<UAbilitySystemComponent>(TEXT("AbilitySystem"));
+    // A subobject attribute set is found and registered by the ASC automatically.
+    Attributes = CreateDefaultSubobject<UHeroAttributeSet>(TEXT("Attributes"));
+}
+
+void AGASCharacter::PossessedBy(AController* NewController)
+{
+    Super::PossessedBy(NewController);
+
+    // Owner and avatar are both this character. (With the ASC on the Player State, the owner would differ.)
+    AbilitySystem->InitAbilityActorInfo(this, this);
+
+    if (bGranted)
+    {
+        return;
+    }
+    bGranted = true;
+
+    for (const TSubclassOf<UGameplayAbility>& Ability : StartingAbilities)
+    {
+        AbilitySystem->GiveAbility(FGameplayAbilitySpec(Ability, 1));
+    }
+
+    FGameplayEffectContextHandle Context = AbilitySystem->MakeEffectContext();
+    Context.AddSourceObject(this);
+    for (const TSubclassOf<UGameplayEffect>& Effect : StartingEffects)
+    {
+        const FGameplayEffectSpecHandle Spec = AbilitySystem->MakeOutgoingSpec(Effect, 1.f, Context);
+        if (Spec.IsValid())
+        {
+            AbilitySystem->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
+        }
+    }
+}
+
+bool AGASCharacter::TryDash()
+{
+    return DashAbility && AbilitySystem->TryActivateAbilityByClass(DashAbility);
+}
+
+void AGASCharacter::DrinkPotion()
+{
+    if (!PotionEffect)
+    {
+        return;
+    }
+    const FGameplayEffectSpecHandle Spec = AbilitySystem->MakeOutgoingSpec(PotionEffect, 1.f, AbilitySystem->MakeEffectContext());
+    if (Spec.IsValid())
+    {
+        AbilitySystem->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
+    }
+}
+
+float AGASCharacter::GetHealth() const { return Attributes ? Attributes->GetHealth() : 0.f; }
+float AGASCharacter::GetStamina() const { return Attributes ? Attributes->GetStamina() : 0.f; }
+```
+</Code>
+
+<Callout kind="core" title="ASC on the character or the Player State?">
+Here the component lives on the character, so everything resets when it dies. In multiplayer games where buffs and cooldowns should survive respawning, the ASC usually lives on the **Player State** (lesson 4-1), with the character as its *avatar*: `InitAbilityActorInfo(PlayerState, Character)`. Start on the character; move it when you need to.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>The dash ability
+
+<Code file="GA_Dash.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Abilities/GameplayAbility.h"
+#include "GA_Dash.generated.h"
+
+UCLASS()
+class MYGAME_API UGA_Dash : public UGameplayAbility
+{
+    GENERATED_BODY()
+
+public:
+    UGA_Dash();
+
+    virtual void ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
+                                 const FGameplayAbilityActivationInfo ActivationInfo,
+                                 const FGameplayEventData* TriggerEventData) override;
+
+protected:
+    UPROPERTY(EditDefaultsOnly, Category = "Dash", meta = (Units = "cm/s")) float DashSpeed = 2200.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Dash", meta = (Units = "s")) float DashTime = 0.2f;
+
+private:
+    UFUNCTION() void FinishDash();
+};
+```
+</Code>
+
+<Code file="GA_Dash.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GA_Dash.h"
+#include "GameFramework/Character.h"
+#include "Abilities/Tasks/AbilityTask_WaitDelay.h"
+
+UGA_Dash::UGA_Dash()
+{
+    InstancingPolicy = EGameplayAbilityInstancingPolicy::InstancedPerActor;
+    NetExecutionPolicy = EGameplayAbilityNetExecutionPolicy::LocalPredicted;
+}
+
+void UGA_Dash::ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
+                               const FGameplayAbilityActivationInfo ActivationInfo,
+                               const FGameplayEventData* TriggerEventData)
+{
+    // Pay the cost and start the cooldown. Fails if there isn't enough stamina or it's on cooldown.
+    if (!CommitAbility(Handle, ActorInfo, ActivationInfo))
+    {
+        EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
+        return;
+    }
+
+    ACharacter* Character = Cast<ACharacter>(GetAvatarActorFromActorInfo());
+    if (!Character)
+    {
+        EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
+        return;
+    }
+
+    // Dash the way you're moving, or forward if standing still.
+    FVector Dir = Character->GetLastMovementInputVector().GetSafeNormal2D();
+    if (Dir.IsNearlyZero())
+    {
+        Dir = Character->GetActorForwardVector();
+    }
+    Character->LaunchCharacter(Dir * DashSpeed + FVector(0.f, 0.f, 150.f), true, true);
+
+    // Stay active (and keep the State.Dashing tag) for DashTime, then end.
+    UAbilityTask_WaitDelay* Wait = UAbilityTask_WaitDelay::WaitDelay(this, DashTime);
+    Wait->OnFinish.AddDynamic(this, &UGA_Dash::FinishDash);
+    Wait->ReadyForActivation();
+}
+
+void UGA_Dash::FinishDash()
+{
+    EndAbility(GetCurrentAbilitySpecHandle(), GetCurrentActorInfo(), GetCurrentActivationInfo(), true, false);
+}
+```
+</Code>
+
+The ability's code only does the *action*. What it costs, how long the cooldown is, what tags it adds while running and what blocks it are all **properties of a Blueprint child**, set in the editor:
+
+- `CommitAbility` applies the **Cost** and **Cooldown** effects and fails if either can't be paid.
+- **Ability tasks** (`WaitDelay`, `PlayMontageAndWait`, `WaitGameplayEvent`...) are how abilities wait without Tick. Always call `ReadyForActivation` after binding.
+- Every path through `ActivateAbility` ends with `EndAbility`, or the ability stays active forever and can't be used again.
+
+## <span class="sec-tag">Step 5</span>The effects, as assets
+
+Make four **Blueprint Class > GameplayEffect** assets:
+
+| Asset | Duration Policy | Modifiers | Components / tags |
+|---|---|---|---|
+| `GE_Heal` | Instant | Health, Add, 40 | **Gameplay Cue**: `GameplayCue.Heal` (optional) |
+| `GE_DashCost` | Instant | Stamina, Add, −25 | |
+| `GE_DashCooldown` | Has Duration, 1.5 s | none | **Grant Tags to Target Actor**: `Cooldown.Dash` |
+| `GE_StaminaRegen` | Infinite, **Period** 0.1 s | Stamina, Add, 1.5 | |
+
+In recent engine versions, a GE's extra behaviours (granting tags, requiring tags, cues) are added in its **Components** list; older tutorials set them as plain properties. The meaning is the same.
+
+<Steps title="Wire it up">
+
+1. Build with the editor closed. Make `BP_GA_Dash` from `GA_Dash`. In **Class Defaults**: **Costs > Cost Gameplay Effect Class** `GE_DashCost`; **Cooldowns > Cooldown Gameplay Effect Class** `GE_DashCooldown`; **Tags > Activation Owned Tags** `State.Dashing`; **Activation Blocked Tags** `State.Stunned`.
+2. Make `BP_GASHero` from `GASCharacter` (give it the mesh, camera and movement input from lesson 4-2 in its Blueprint). Set **Starting Abilities** `[BP_GA_Dash]`, **Starting Effects** `[GE_StaminaRegen]`, **Dash Ability** `BP_GA_Dash`, **Potion Effect** `GE_Heal`.
+3. Bind a dash input (Left Alt or gamepad right face) to **Try Dash**, and a key to **Drink Potion**.
+4. Play. Open the console and type `showdebug abilitysystem`: it lists your attributes, active effects, tags and abilities live. Dash: stamina drops by 25, `Cooldown.Dash` appears for 1.5 s, and dashing again fails until it's gone. Stamina ticks back up.
+
+</Steps>
+
+<BP name="BP_GASHero" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Wait for Attribute Changed|Target Actor: self|Attribute: HeroAttributeSet.Stamina', 'fn:Update Stamina Bar|New Value'],
+]} note="<b>Wait for Attribute Changed</b> is an async node: its output pin fires every time the attribute changes. The HUD in Sheet 7 uses it to drive bars." />
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity has nothing built in like GAS. The closest are ability frameworks on the Asset Store. If you've written "if (stamina >= cost && Time.time > cooldownEnd && !stunned)" in Unity, GAS turns each part of that line into data.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Ability never activates | Not granted, or `InitAbilityActorInfo` not called | Grant in `PossessedBy`; check `showdebug abilitysystem` |
+| Activates once, never again | `EndAbility` not called on some path | End on every path, including failures |
+| Cost isn't paid | No cost effect, or the attribute isn't in a registered set | Set Cost GE class; create the set as a subobject of the ASC's owner |
+| Health goes above max | Clamping only in `PreAttributeChange` | Clamp base values in `PostGameplayEffectExecute` too |
+| Cooldown ignored | Cooldown GE grants no tag | Add **Grant Tags to Target Actor** with the cooldown tag |
+| Compile errors about GameplayTasks | Module missing | Add `"GameplayTasks"` to `Build.cs` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does CommitAbility do?', o:['Starts the animation','Applies the cost and cooldown effects, failing if they can\'t be paid','Ends the ability','Grants the ability'], a:1, w:'Committing pays for the ability.'},
+  {q:'How is a cooldown represented in GAS?', o:['A float on the ability','A duration effect that grants a cooldown tag; the ability is blocked while the tag is present','A timer in Tick','A bool on the character'], a:1, w:'Cooldowns are effects that grant tags for their duration.'},
+  {q:'A potion should restore 40 health once. Which duration policy?', o:['Infinite','Has Duration','Instant','Periodic'], a:2, w:'Instant effects change the base value immediately.'},
+  {q:'What happens if an ability\'s code forgets EndAbility on one path?', o:['Nothing','It stays active and can\'t be activated again','It ends after 1 second','The game crashes'], a:1, w:'Active abilities block re-activation; always end them.'},
+  {q:'When is GAS clearly worth its setup cost?', o:['A single sprint button','Many abilities, buffs and debuffs, or multiplayer abilities with prediction','A puzzle game with no combat','Always'], a:1, w:'It shines with many interacting abilities and effects, especially online.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Damage through GAS
+
+Enemies should damage the GAS hero by applying an effect rather than `ApplyDamage`. Make the amount a "set by caller" value so one effect handles any damage.
+
+<details>
+<summary>Show a solution</summary>
+
+Make `GE_Damage`: Instant; modifier on Health, Add, magnitude type **Set by Caller** with tag `Data.Damage`. In C++ on the attacker:
+
+```cpp
+UAbilitySystemComponent* Target = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(HitActor);
+FGameplayEffectSpecHandle Spec = MyASC->MakeOutgoingSpec(DamageEffect, 1.f, MyASC->MakeEffectContext());
+Spec.Data->SetSetByCallerMagnitude(FGameplayTag::RequestGameplayTag(TEXT("Data.Damage")), -Amount);
+MyASC->ApplyGameplayEffectSpecToTarget(*Spec.Data.Get(), Target);
+```
+
+The negative amount makes Add subtract. In `PostGameplayEffectExecute`, when Health reaches 0, fire a death event (a gameplay event with tag `Event.Death`, or a delegate) and let the character react as in lesson 4-4. Many projects use a separate meta attribute `IncomingDamage` so armour and resistances can be applied in one place before Health changes.
+</details>
+
+### 2. Stunned
+
+Make a 2-second stun that blocks dashing and stops movement.
+
+<details>
+<summary>Show a solution</summary>
+
+`GE_Stun`: Has Duration 2 s, **Grant Tags to Target Actor** `State.Stunned`. The dash ability already lists `State.Stunned` in **Activation Blocked Tags**, so it can't start. For movement, listen for the tag:
+
+```cpp
+AbilitySystem->RegisterGameplayTagEvent(FGameplayTag::RequestGameplayTag(TEXT("State.Stunned")))
+    .AddUObject(this, &AGASCharacter::OnStunChanged);
+
+void AGASCharacter::OnStunChanged(const FGameplayTag Tag, int32 Count)
+{
+    GetCharacterMovement()->MaxWalkSpeed = Count > 0 ? 0.f : 600.f;
+}
+```
+
+Applying `GE_Stun` twice extends or stacks it depending on its **Stacking** settings, which is exactly the kind of rule that's painful to hand-write and free in GAS.
+</details>
+
+### 3. Should this game use GAS?
+
+For each, yes or no, and why: (a) a 2D platformer with a double jump; (b) an online hero shooter with twelve characters, each with three abilities; (c) a survival game with hunger, thirst, poison and buffs from food.
+
+<details>
+<summary>Show a solution</summary>
+
+- (a) **No.** One or two movement abilities; the character movement component already does double jumps. GAS would be setup with no payoff.
+- (b) **Yes.** Thirty-six abilities, cooldowns, costs, interrupts and status effects, online with prediction: GAS's home ground.
+- (c) **Probably yes**, even single-player: hunger and thirst are attributes, food and poison are effects with durations and periods, and buffs stack. The effect and tag system saves a lot of bespoke code. If it's very simple (two bars, no buffs), components are fine.
+</details>

@@ -1,0 +1,12 @@
+from svg import Fig
+f = Fig(900, 360)
+f.text(20, 28, 'Aim from the camera, shoot from the muzzle', size=15, weight=700, mono=False)
+f.rect(40, 210, 40, 70, fill='i', stroke='i', op=.4, r=4); f.text(60, 300, 'camera', size=11, anchor='middle', fill='mute')
+f.rect(120, 240, 70, 16, fill='c', stroke='c', op=.5, r=3); f.text(155, 276, 'muzzle', size=11, anchor='middle', fill='mute')
+f.line(80, 230, 760, 120, stroke='mute', sw=1.4, dash='6 4'); f.text(150, 150, '1. trace from the camera along its forward vector', size=11.5, fill='mute', mono=False)
+f.circle(760, 120, 6, fill='acc', stroke='acc'); f.text(770, 116, 'aim point', size=11, fill='acc')
+f.line(190, 248, 760, 120, stroke='acc', sw=2.2); f.text(300, 264, '2. trace from the muzzle to the aim point', size=11.5, fill='acc', mono=False)
+f.rect(560, 150, 30, 120, fill='bad', stroke='bad', op=.25, r=2); f.text(575, 290, 'low wall', size=11, anchor='middle', fill='mute')
+f.circle(560, 175, 5, fill='bad', stroke='bad'); f.text(600, 200, 'the muzzle trace hits the wall first:', size=11, fill='bad', mono=False); f.text(600, 216, 'the bullet stops there, as it should', size=11, fill='bad', mono=False)
+f.note(620, 330, 'one trace per shot · no travel time', size=14)
+f.save('g5-trace')

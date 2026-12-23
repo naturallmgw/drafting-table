@@ -143,7 +143,9 @@ public:
     static FText AsNumber(int32 n);
     static FText AsNumber(float n);
     static FText AsPercent(float n);
-    static FText Format(FText Pattern, ...);
+    template <typename... A> static FText Format(FText Pattern, A&&... a) { return Pattern; }
+    static FText AsNumber(double n); static FText AsNumber(int64 n); static FText AsTimespan(const struct FTimespan& t);
+    bool EqualTo(const FText& o) const { return S.S == o.S.S; } bool IdenticalTo(const FText& o) const { return S.S == o.S.S; } int32 CompareTo(const FText& o) const { return S.S.compare(o.S.S); }
     static FText GetEmpty();
     const FString& ToString() const { return S; }
     bool IsEmpty() const { return S.IsEmpty(); }
@@ -361,6 +363,7 @@ struct FTransform {
     FTransform operator*(const FTransform& o) const;
 };
 namespace EAxis { enum Type { None, X, Y, Z }; }
+struct FRotationMatrix { FRotationMatrix(const FRotator& R); FVector GetUnitAxis(EAxis::Type A) const; FVector GetScaledAxis(EAxis::Type A) const; static FRotator MakeFromX(const FVector& X); static FRotator MakeFromXZ(const FVector& X, const FVector& Z); FRotator Rotator() const; };
 struct FColor { uint8 R = 0, G = 0, B = 0, A = 255; FColor() {} FColor(uint8 r, uint8 g, uint8 b, uint8 a = 255) : R(r), G(g), B(b), A(a) {}
     static const FColor White, Black, Red, Green, Blue, Yellow, Cyan, Magenta, Orange, Purple, Emerald, Silver, Turquoise; };
 struct FLinearColor { float R = 0, G = 0, B = 0, A = 1; FLinearColor() {} FLinearColor(float r, float g, float b, float a = 1) : R(r), G(g), B(b), A(a) {}
@@ -524,6 +527,8 @@ public:
     template <typename U> void BindSP(U* o, R (U::*f)(A...));
     template <typename U> static TDelegate CreateUObject(U* o, R (U::*f)(A...));
     template <typename U> static TDelegate CreateUObject(U* o, R (U::*f)(A...) const);
+    template <typename U, typename F, typename P1, typename... P> static TDelegate CreateUObject(U* o, F f, P1&& p1, P&&... p) { return TDelegate(); }
+    template <typename U, typename F, typename P1, typename... P> void BindUObject(U* o, F f, P1&& p1, P&&... p) {}
     template <typename L> static TDelegate CreateLambda(L) { return TDelegate(); }
     template <typename L> static TDelegate CreateWeakLambda(UObject*, L) { return TDelegate(); }
     template <typename U> static TDelegate CreateUFunction(U* o, FName f);
@@ -744,6 +749,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FComponentEndOverlapSignature, UPr
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FComponentCursorOverSignature, UPrimitiveComponent*, TouchedComponent, FKey_Fwd*, Dummy);
 class UPrimitiveComponent : public USceneComponent {
 public:
+    void SetOnlyOwnerSee(bool b); void SetOwnerNoSee(bool b); bool bOnlyOwnerSee = false; bool bOwnerNoSee = false;
     FComponentHitSignature OnComponentHit; FComponentBeginOverlapSignature OnComponentBeginOverlap; FComponentEndOverlapSignature OnComponentEndOverlap;
     FBodyInstance BodyInstance;
     void SetCollisionEnabled(ECollisionEnabled::Type T); ECollisionEnabled::Type GetCollisionEnabled() const;

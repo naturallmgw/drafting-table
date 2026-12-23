@@ -1,0 +1,412 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "A third-person character in C++"
+sheet: g
+module: g2
+meta: about 2½ hours · after lesson 4-1 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "ACharacter is Unreal's ready-made walking body: a capsule, a skeletal mesh and the Character Movement Component, which already knows how to walk up slopes, step up stairs, jump, fall, crouch and swim. You'll build a third-person hero on it in C++: a spring-arm camera that never clips through walls, movement relative to the camera, jump, sprint and crouch, all driven by Enhanced Input and tuned from a Blueprint child."
+video: XAJU70x1-kI
+videoNote: "Movement for first and third person characters written in C++ with Enhanced Input. This lesson builds the third-person version step by step and explains each setting on the movement component."
+more:
+  - cDnBA3zag_M
+next:
+  href: lessons/first-person-character/
+  label: "Next: a first-person character"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>A body, an arm and an eye
+
+<Fig name="g2-character" wide caption="The <b>capsule</b> is the root: it's what collides and what the movement component moves. The <b>mesh</b> sits inside it, lowered so its feet touch the capsule bottom. A <b>spring arm</b> holds the <b>camera</b> behind and above, pulled in when a wall gets in the way. Three settings decide who turns: the camera follows the mouse; the body turns toward where it walks." />
+
+`ACharacter` gives you, for free:
+
+| Component | Name in C++ | Does |
+|---|---|---|
+| Capsule | `GetCapsuleComponent()` | Collision with the world; the root |
+| Skeletal mesh | `GetMesh()` | The visible, animated body (Sheet 5 animates it) |
+| Character Movement | `GetCharacterMovement()` | Walking, falling, jumping, crouching, swimming, flying, network prediction |
+
+You add the spring arm and the camera, and the input.
+
+<Callout kind="unity" title="Coming from Unity?">
+`ACharacter` with its movement component is roughly Unity's `CharacterController` plus the third-person controller script from the Starter Assets, but more complete: slopes, steps, ledges, moving platforms and multiplayer prediction are built in. You tune numbers rather than write physics.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>The movement settings that matter
+
+| Setting | Default | What it changes |
+|---|---|---|
+| **Max Walk Speed** | 600 cm/s | Top speed on the ground |
+| **Max Acceleration** | 2048 | How fast you reach it; lower feels heavier |
+| **Braking Deceleration Walking** | 2048 | How fast you stop when you let go |
+| **Ground Friction** | 8 | Higher turns sharper |
+| **Jump Z Velocity** | 420 | Upward speed when jumping, so jump height |
+| **Air Control** | 0.05 | How much you can steer in the air (0 to 1) |
+| **Gravity Scale** | 1 | Multiplies world gravity; above 1 makes jumps snappier |
+| **Max Step Height** | 45 cm | Tallest step walked up without jumping |
+| **Walkable Floor Angle** | 44.7° | Steeper slopes are walls |
+| **Rotation Rate** | | How fast the body turns toward movement |
+
+Most "my character feels floaty" problems are Air Control too high, Gravity Scale too low, or Braking Deceleration too low.
+
+## <span class="sec-tag">Step 2</span>Input assets
+
+Reuse lesson 1-6's pattern. In `Content/Input`, make or reuse these Input Actions and a context `IMC_Hero`:
+
+| Action | Value type | Keys |
+|---|---|---|
+| `IA_Move` | Axis2D | WASD (Swizzle on W/S, Negate on S/A), left stick |
+| `IA_Look` | Axis2D | Mouse XY (Negate Y), right stick |
+| `IA_Jump` | Digital | Space, gamepad bottom face |
+| `IA_Sprint` | Digital | Left Shift, left stick press |
+| `IA_Crouch` | Digital | C, gamepad right face |
+
+## <span class="sec-tag">Step 3</span>The character class
+
+**Tools > New C++ Class > Character**, named `HeroCharacter`. Make sure `"EnhancedInput"` is in `Build.cs` (lesson 3-1).
+
+<Code file="HeroCharacter.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Character.h"
+#include "HeroCharacter.generated.h"
+
+class USpringArmComponent;
+class UCameraComponent;
+class UInputMappingContext;
+class UInputAction;
+struct FInputActionValue;
+
+UCLASS()
+class MYGAME_API AHeroCharacter : public ACharacter
+{
+    GENERATED_BODY()
+
+public:
+    AHeroCharacter();
+    virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+
+    UFUNCTION(BlueprintPure, Category = "Hero")
+    bool IsSprinting() const { return bSprinting; }
+
+protected:
+    // Runs whenever a controller takes or leaves this pawn: add our input context here.
+    virtual void NotifyControllerChanged() override;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
+    TObjectPtr<USpringArmComponent> CameraBoom;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
+    TObjectPtr<UCameraComponent> FollowCamera;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputMappingContext> HeroContext;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> MoveAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> LookAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> JumpAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> SprintAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> CrouchAction;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Hero|Movement", meta = (Units = "cm/s"))
+    float WalkSpeed = 450.f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Hero|Movement", meta = (Units = "cm/s"))
+    float SprintSpeed = 750.f;
+
+    // Look speed for gamepad sticks; mouse uses raw deltas.
+    UPROPERTY(EditAnywhere, Category = "Hero|Camera", meta = (ClampMin = "0.1"))
+    float LookRate = 1.f;
+
+private:
+    bool bSprinting = false;
+
+    void Move(const FInputActionValue& Value);
+    void Look(const FInputActionValue& Value);
+    void StartSprint();
+    void StopSprint();
+    void ToggleCrouch();
+};
+```
+</Code>
+
+<Code file="HeroCharacter.cpp" on="Source/MyGame/Private">
+```cpp
+#include "HeroCharacter.h"
+#include "Camera/CameraComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/SpringArmComponent.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "InputActionValue.h"
+
+AHeroCharacter::AHeroCharacter()
+{
+    PrimaryActorTick.bCanEverTick = false;   // the movement component ticks itself
+
+    GetCapsuleComponent()->InitCapsuleSize(42.f, 96.f);
+
+    // The controller turns the camera; the body turns toward where it moves.
+    bUseControllerRotationYaw = false;
+    bUseControllerRotationPitch = false;
+    bUseControllerRotationRoll = false;
+
+    UCharacterMovementComponent* Move = GetCharacterMovement();
+    Move->bOrientRotationToMovement = true;
+    Move->RotationRate = FRotator(0.f, 540.f, 0.f);
+    Move->MaxWalkSpeed = WalkSpeed;
+    Move->MaxWalkSpeedCrouched = 220.f;
+    Move->JumpZVelocity = 600.f;
+    Move->AirControl = 0.35f;
+    Move->GravityScale = 1.6f;
+    Move->BrakingDecelerationWalking = 2000.f;
+    Move->GetNavAgentPropertiesRef().bCanCrouch = true;
+
+    CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
+    CameraBoom->SetupAttachment(GetRootComponent());
+    CameraBoom->TargetArmLength = 400.f;
+    CameraBoom->SocketOffset = FVector(0.f, 50.f, 60.f);   // over the right shoulder
+    CameraBoom->bUsePawnControlRotation = true;            // the arm follows the mouse
+    CameraBoom->bEnableCameraLag = true;
+    CameraBoom->CameraLagSpeed = 12.f;
+
+    FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
+    FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
+    FollowCamera->bUsePawnControlRotation = false;         // the arm already rotates
+}
+
+void AHeroCharacter::NotifyControllerChanged()
+{
+    Super::NotifyControllerChanged();
+
+    if (APlayerController* PC = Cast<APlayerController>(GetController()))
+    {
+        if (UEnhancedInputLocalPlayerSubsystem* Input =
+                ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+        {
+            Input->AddMappingContext(HeroContext, 0);
+        }
+    }
+}
+
+void AHeroCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+    Super::SetupPlayerInputComponent(PlayerInputComponent);
+
+    UEnhancedInputComponent* Input = CastChecked<UEnhancedInputComponent>(PlayerInputComponent);
+    Input->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AHeroCharacter::Move);
+    Input->BindAction(LookAction, ETriggerEvent::Triggered, this, &AHeroCharacter::Look);
+    Input->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
+    Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
+    Input->BindAction(SprintAction, ETriggerEvent::Started, this, &AHeroCharacter::StartSprint);
+    Input->BindAction(SprintAction, ETriggerEvent::Completed, this, &AHeroCharacter::StopSprint);
+    Input->BindAction(CrouchAction, ETriggerEvent::Started, this, &AHeroCharacter::ToggleCrouch);
+}
+
+void AHeroCharacter::Move(const FInputActionValue& Value)
+{
+    const FVector2D Axis = Value.Get<FVector2D>();
+    if (!Controller)
+    {
+        return;
+    }
+
+    // Only the camera's yaw matters: looking down shouldn't slow you down.
+    const FRotator YawRotation(0.f, Controller->GetControlRotation().Yaw, 0.f);
+    const FVector Forward = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
+    const FVector Right = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
+
+    AddMovementInput(Forward, Axis.Y);
+    AddMovementInput(Right, Axis.X);
+}
+
+void AHeroCharacter::Look(const FInputActionValue& Value)
+{
+    const FVector2D Axis = Value.Get<FVector2D>();
+    AddControllerYawInput(Axis.X * LookRate);
+    AddControllerPitchInput(Axis.Y * LookRate);
+}
+
+void AHeroCharacter::StartSprint()
+{
+    if (bIsCrouched)
+    {
+        UnCrouch();
+    }
+    bSprinting = true;
+    GetCharacterMovement()->MaxWalkSpeed = SprintSpeed;
+}
+
+void AHeroCharacter::StopSprint()
+{
+    bSprinting = false;
+    GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
+}
+
+void AHeroCharacter::ToggleCrouch()
+{
+    if (bIsCrouched)
+    {
+        UnCrouch();
+    }
+    else
+    {
+        StopSprint();
+        Crouch();
+    }
+}
+```
+</Code>
+
+The lines that make it feel right:
+
+- **Who rotates.** `bUseControllerRotationYaw = false` stops the body snapping to the mouse; `bOrientRotationToMovement = true` turns it toward its velocity at `RotationRate`; the boom's `bUsePawnControlRotation = true` makes the camera follow the mouse. That's the classic third-person feel. Flip all three for a shooter that always faces where it aims (exercise 2).
+- **Camera-relative movement.** `Move` builds forward and right from the controller's **yaw only**, so W always means "away from the camera" wherever the camera is.
+- **Jump** binds straight to `ACharacter::Jump` and `StopJumping`: holding longer jumps higher when `JumpMaxHoldTime` is above 0.
+- **Crouch** is built in: `Crouch()` shrinks the capsule to the crouched half-height and uses `MaxWalkSpeedCrouched`, as long as `bCanCrouch` is on. `bIsCrouched` tells you the state.
+- The **spring arm** traces from the character to where the camera wants to be; if a wall is in the way, it pulls the camera in. `bDoCollisionTest` (on by default) controls this.
+
+<Callout kind="core" title="FRotationMatrix">
+`FRotationMatrix(R).GetUnitAxis(EAxis::X)` gives the direction a rotation's X axis points: "forward" for that rotation. It's the same as `R.Vector()` for X, and `GetUnitAxis(EAxis::Y)` gives "right". These are 3D rotation matrices; Descent's linear algebra lessons cover them if you want the maths.
+</Callout>
+
+## <span class="sec-tag">Step 4</span>A Blueprint child to fill it in
+
+<Steps title="BP_Hero">
+
+1. Build with the editor closed. Right-click **HeroCharacter** > **Create Blueprint class based on HeroCharacter**, name it `BP_Hero`.
+2. Select **Mesh (CharacterMesh0)**: pick the **Manny** or **Quinn** skeletal mesh (add the **Third Person** feature pack with **Add > Add Feature or Content Pack** if your project has none). Set its **Location Z** to −96 (half the capsule height) and **Rotation Z** to −90, so it faces along X.
+3. Set **Anim Class** to the pack's animation Blueprint (`ABP_Unarmed` or similar) for now; Sheet 5 builds your own.
+4. In **Class Defaults > Input**, assign `IMC_Hero` and the five actions.
+5. In your Game Mode (lesson 4-1), set **Default Pawn Class** to `BP_Hero`. Play.
+
+</Steps>
+
+<Callout kind="unreal" title="Why the mesh is rotated">
+Characters are usually modelled facing **+Y** in tools like Blender and Maya, but Unreal's forward is **+X**. Rotating the mesh −90° in yaw lines them up. If your character runs sideways, this is why.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Tune it
+
+Spend ten minutes here: it's where a character stops feeling like a test.
+
+| Want | Change |
+|---|---|
+| Snappier jumps | Gravity Scale 1.6 to 2.2, raise Jump Z Velocity to match |
+| Less ice-skating | Braking Deceleration Walking up, Ground Friction up |
+| Tighter camera | Camera Lag Speed up, or turn lag off |
+| Camera that doesn't jitter near walls | Spring arm **Probe Size** 12 to 20 |
+| Character turns too slowly | Rotation Rate Z up (720 is quick) |
+| Can steer mid-air like a platformer | Air Control 0.6 to 1.0 |
+
+<BP name="BP_Hero" graph="Event Graph" rows={[
+  ['ev:Event Tick|Delta Seconds', 'pure:Get Velocity', 'pure:Vector Length XY', 'fn:Print String|Speed: {value}|Key: Speed|Duration: 0'],
+]} note="A quick speed readout while tuning. Remove it afterwards: printing every frame costs time." />
+
+## <span class="sec-tag">Step 6</span>Moving platforms and ledges for free
+
+Place a cube, give it the `USpinUpRotator` from lesson 3-3 or a Timeline that moves it, and stand on it: the movement component carries you along (**based movement**). Walk off a ledge: you fall and land, and the `Landed` event fires. Walk up a staircase whose steps are under 45 cm: you glide up. None of that needed code. Knowing the movement component does this saves you from reinventing it.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Character spins with the mouse | `bUseControllerRotationYaw` on | Turn it off; turn on Orient Rotation to Movement |
+| Camera doesn't turn | Boom's Use Pawn Control Rotation off | Turn it on (and leave the camera's off) |
+| W moves sideways | Mesh not rotated −90, or Swizzle missing on W | Fix the mesh rotation; check the mapping |
+| Crouch does nothing | `bCanCrouch` false | `GetNavAgentPropertiesRef().bCanCrouch = true` |
+| Floating above the ground | Mesh Z offset wrong | Set it to minus the capsule half height |
+| No input at all | Context never added, or input assets unset on `BP_Hero` | Check Class Defaults > Input; `showdebug enhancedinput` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What is the root component of an ACharacter?', o:['The skeletal mesh','The capsule','The camera','The movement component'], a:1, w:'The capsule collides and is what the movement component moves.'},
+  {q:'For a classic third-person feel, the body should turn toward…', o:['The mouse','Its velocity, with Orient Rotation to Movement','The nearest enemy','World +X'], a:1, w:'Controller yaw drives the camera; movement drives the body.'},
+  {q:'Why build movement directions from the controller\'s yaw only?', o:['It\'s faster','So looking up or down doesn\'t change how fast you walk forward','Pitch isn\'t replicated','Because of the capsule'], a:1, w:'Including pitch would tilt "forward" into the ground or sky.'},
+  {q:'What pulls the camera in when a wall gets between it and the character?', o:['The capsule','The spring arm\'s collision test','The movement component','Lumen'], a:1, w:'The spring arm traces toward its desired position.'},
+  {q:'Your character feels floaty in the air. Which pair is the usual fix?', o:['Raise Air Control, lower Gravity Scale','Lower Air Control, raise Gravity Scale','Raise Max Walk Speed','Turn off the spring arm'], a:1, w:'Less air steering and stronger gravity make jumps feel weighty.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Double jump
+
+Allow a second jump in the air.
+
+<details>
+<summary>Show a solution</summary>
+
+No new code: `ACharacter` counts jumps. In the constructor, `JumpMaxCount = 2;` (or set **Jump Max Count** in `BP_Hero`'s defaults). The second press in the air jumps again; landing resets the count. To make the second jump weaker, override `OnJumped_Implementation` and lower `JumpZVelocity` there based on `JumpCurrentCount`, restoring it in `Landed`.
+</details>
+
+### 2. Strafe while aiming
+
+Holding the right mouse button should make the hero face where the camera looks and walk sideways instead of turning, with the camera moving in closer.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `IA_Aim` (Digital, right mouse, left trigger) and two handlers:
+
+```cpp
+void AHeroCharacter::StartAim()
+{
+    GetCharacterMovement()->bOrientRotationToMovement = false;
+    GetCharacterMovement()->bUseControllerDesiredRotation = true;   // turn smoothly to the camera's yaw
+    GetCharacterMovement()->MaxWalkSpeed = WalkSpeed * 0.6f;
+    CameraBoom->TargetArmLength = 220.f;
+}
+
+void AHeroCharacter::StopAim()
+{
+    GetCharacterMovement()->bOrientRotationToMovement = true;
+    GetCharacterMovement()->bUseControllerDesiredRotation = false;
+    GetCharacterMovement()->MaxWalkSpeed = bSprinting ? SprintSpeed : WalkSpeed;
+    CameraBoom->TargetArmLength = 400.f;
+}
+```
+
+Bind them to Started and Completed. Snapping the arm length looks harsh; lerp it in Tick, or use a Timeline in the Blueprint child.
+</details>
+
+### 3. Sprint that drains stamina
+
+Sprinting should use stamina (100, −25 per second), stop at 0, and refill at +15 per second after a second of not sprinting.
+
+<details>
+<summary>Show a solution</summary>
+
+Turn on ticking (`PrimaryActorTick.bCanEverTick = true`) and add:
+
+```cpp
+UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Hero") float Stamina = 100.f;
+float SinceSprint = 0.f;
+
+void AHeroCharacter::Tick(float Dt)
+{
+    Super::Tick(Dt);
+    const bool bMoving = GetVelocity().SizeSquared2D() > 100.f;
+    if (bSprinting && bMoving)
+    {
+        Stamina = FMath::Max(0.f, Stamina - 25.f * Dt);
+        SinceSprint = 0.f;
+        if (Stamina <= 0.f) StopSprint();
+    }
+    else
+    {
+        SinceSprint += Dt;
+        if (SinceSprint > 1.f) Stamina = FMath::Min(100.f, Stamina + 15.f * Dt);
+    }
+}
+```
+
+and refuse to start sprinting below, say, 10 stamina. `BlueprintReadOnly` lets a widget show a stamina bar in Sheet 7. Lesson 4-9 does the same with GAS attributes, which also handle multiplayer for you.
+</details>

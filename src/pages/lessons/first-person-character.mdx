@@ -1,0 +1,404 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "A first-person character"
+sheet: g
+module: g3
+meta: about 2 hours · after lesson 4-2 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "In first person the camera is the player's eyes, and every small motion of it is felt. You'll set up a first-person character in C++ with arms only you can see and a body only others can see, then add the things that make it feel alive: sprint, crouch with a smooth camera drop, head bob that follows your stride, leaning round corners, and a crosshair trace that tells you what you're looking at."
+video: 8QHibwNKa4E
+videoNote: "Attaching arms and a gun to the first-person character, in the editor. This lesson does the same setup from C++ and then adds head bob, leaning and a look-at trace."
+more:
+  - hETRArDsMFI
+next:
+  href: lessons/health-damage/
+  label: "Next: health, damage and death"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Eyes, arms and a body
+
+<Fig name="g3-firstperson" wide caption="Left: the camera sits in the capsule at eye height; the arms are a child of the camera, so they turn with your view. Right: head bob moves the camera up and down twice per stride (once per step) and sideways once, both scaled by how fast you're moving." />
+
+Two common setups:
+
+| Setup | What the player sees | Cost |
+|---|---|---|
+| **Arms only** | Floating arms and a gun; other players see a full body | Two meshes, both animated; the classic shooter setup |
+| **True first person** | Their own full body, camera in its head | One mesh, but animation must keep the head steady; harder to make look good |
+
+This lesson builds the first. Visibility does the trick: the arms are **Only Owner See**, the body is **Owner No See**. The owner is the player whose camera it is; everyone else sees the opposite.
+
+<Callout kind="unity" title="Coming from Unity?">
+In Unity you'd usually put the arms on a separate layer and render them with a second camera so they don't clip into walls. In Unreal the arms are in the same scene; recent engine versions (5.5 and later) add **first-person rendering** settings on the camera and on meshes that draw arms with their own field of view and keep them out of walls. The First Person template uses them; check its camera and arms mesh for **First Person** settings to copy.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>The class
+
+**Tools > New C++ Class > Character**, named `FPSCharacter`. Reuse `IA_Move`, `IA_Look`, `IA_Jump`, `IA_Sprint`, `IA_Crouch` from lesson 4-2, and add `IA_Lean` (Axis1D: E = +1, Q with Negate = −1).
+
+<Code file="FPSCharacter.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Character.h"
+#include "FPSCharacter.generated.h"
+
+class UCameraComponent;
+class USkeletalMeshComponent;
+class UInputMappingContext;
+class UInputAction;
+struct FInputActionValue;
+
+UCLASS()
+class MYGAME_API AFPSCharacter : public ACharacter
+{
+    GENERATED_BODY()
+
+public:
+    AFPSCharacter();
+    virtual void Tick(float DeltaSeconds) override;
+    virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+
+    // What the crosshair is on right now (may be null).
+    UFUNCTION(BlueprintPure, Category = "FPS")
+    AActor* GetLookedAtActor() const { return LookedAt.Get(); }
+
+protected:
+    virtual void NotifyControllerChanged() override;
+    virtual void OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
+    virtual void OnEndCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "FPS")
+    TObjectPtr<UCameraComponent> Camera;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "FPS")
+    TObjectPtr<USkeletalMeshComponent> Arms;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputMappingContext> FPSContext;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> MoveAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> LookAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> JumpAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> SprintAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> CrouchAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> LeanAction;
+
+    UPROPERTY(EditDefaultsOnly, Category = "FPS|Movement") float WalkSpeed = 400.f;
+    UPROPERTY(EditDefaultsOnly, Category = "FPS|Movement") float SprintSpeed = 680.f;
+
+    // Head bob: height and side sway in cm at full speed, and strides per second at walk speed.
+    UPROPERTY(EditAnywhere, Category = "FPS|Feel") float BobHeight = 2.5f;
+    UPROPERTY(EditAnywhere, Category = "FPS|Feel") float BobSway = 1.5f;
+    UPROPERTY(EditAnywhere, Category = "FPS|Feel") float StridesPerSecond = 1.8f;
+
+    // Lean: sideways offset (cm) and roll (degrees) at full lean.
+    UPROPERTY(EditAnywhere, Category = "FPS|Feel") float LeanOffset = 35.f;
+    UPROPERTY(EditAnywhere, Category = "FPS|Feel") float LeanRoll = 12.f;
+
+    UPROPERTY(EditAnywhere, Category = "FPS|Feel", meta = (Units = "cm"))
+    float LookDistance = 300.f;
+
+private:
+    FVector CameraHome;          // camera's resting relative location
+    float BobTime = 0.f;
+    float LeanInput = 0.f;       // −1 … 1 from the keys
+    float LeanAmount = 0.f;      // smoothed
+    float CrouchCameraOffset = 0.f;
+    TWeakObjectPtr<AActor> LookedAt;
+
+    void Move(const FInputActionValue& Value);
+    void Look(const FInputActionValue& Value);
+    void Lean(const FInputActionValue& Value) ;
+    void StopLean() { LeanInput = 0.f; }
+    void StartSprint();
+    void StopSprint();
+    void ToggleCrouch();
+    void UpdateCamera(float DeltaSeconds);
+    void UpdateLookAt();
+};
+```
+</Code>
+
+<Code file="FPSCharacter.cpp" on="Source/MyGame/Private">
+```cpp
+#include "FPSCharacter.h"
+#include "Camera/CameraComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "InputActionValue.h"
+#include "Engine/World.h"
+
+AFPSCharacter::AFPSCharacter()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    GetCapsuleComponent()->InitCapsuleSize(40.f, 90.f);
+
+    // In first person the body faces where you look.
+    bUseControllerRotationYaw = true;
+    GetCharacterMovement()->bOrientRotationToMovement = false;
+    GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
+    GetCharacterMovement()->MaxWalkSpeedCrouched = 200.f;
+    GetCharacterMovement()->GetNavAgentPropertiesRef().bCanCrouch = true;
+
+    Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("FirstPersonCamera"));
+    Camera->SetupAttachment(GetCapsuleComponent());
+    Camera->SetRelativeLocation(FVector(0.f, 0.f, BaseEyeHeight));
+    Camera->bUsePawnControlRotation = true;   // pitch and yaw from the mouse
+    Camera->SetFieldOfView(95.f);
+
+    Arms = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("Arms"));
+    Arms->SetupAttachment(Camera);
+    Arms->SetOnlyOwnerSee(true);      // only this player sees their arms
+    Arms->SetCastShadow(false);       // floating arms would cast odd shadows
+    Arms->SetRelativeLocation(FVector(-10.f, 0.f, -155.f));
+
+    GetMesh()->SetOwnerNoSee(true);   // others see the body; you don't
+}
+
+void AFPSCharacter::NotifyControllerChanged()
+{
+    Super::NotifyControllerChanged();
+    CameraHome = Camera->GetRelativeLocation();
+
+    if (APlayerController* PC = Cast<APlayerController>(GetController()))
+    {
+        if (UEnhancedInputLocalPlayerSubsystem* Input =
+                ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+        {
+            Input->AddMappingContext(FPSContext, 0);
+        }
+    }
+}
+
+void AFPSCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+    Super::SetupPlayerInputComponent(PlayerInputComponent);
+    UEnhancedInputComponent* Input = CastChecked<UEnhancedInputComponent>(PlayerInputComponent);
+    Input->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AFPSCharacter::Move);
+    Input->BindAction(LookAction, ETriggerEvent::Triggered, this, &AFPSCharacter::Look);
+    Input->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
+    Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
+    Input->BindAction(SprintAction, ETriggerEvent::Started, this, &AFPSCharacter::StartSprint);
+    Input->BindAction(SprintAction, ETriggerEvent::Completed, this, &AFPSCharacter::StopSprint);
+    Input->BindAction(CrouchAction, ETriggerEvent::Started, this, &AFPSCharacter::ToggleCrouch);
+    Input->BindAction(LeanAction, ETriggerEvent::Triggered, this, &AFPSCharacter::Lean);
+    Input->BindAction(LeanAction, ETriggerEvent::Completed, this, &AFPSCharacter::StopLean);
+}
+
+void AFPSCharacter::Move(const FInputActionValue& Value)
+{
+    const FVector2D Axis = Value.Get<FVector2D>();
+    AddMovementInput(GetActorForwardVector(), Axis.Y);   // body already faces the view
+    AddMovementInput(GetActorRightVector(), Axis.X);
+}
+
+void AFPSCharacter::Look(const FInputActionValue& Value)
+{
+    const FVector2D Axis = Value.Get<FVector2D>();
+    AddControllerYawInput(Axis.X);
+    AddControllerPitchInput(Axis.Y);
+}
+
+void AFPSCharacter::Lean(const FInputActionValue& Value)
+{
+    LeanInput = FMath::Clamp(Value.Get<float>(), -1.f, 1.f);
+}
+
+void AFPSCharacter::StartSprint()
+{
+    if (bIsCrouched) UnCrouch();
+    GetCharacterMovement()->MaxWalkSpeed = SprintSpeed;
+}
+
+void AFPSCharacter::StopSprint()
+{
+    GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
+}
+
+void AFPSCharacter::ToggleCrouch()
+{
+    if (bIsCrouched) UnCrouch(); else Crouch();
+}
+
+// Crouching shrinks the capsule instantly; move the camera to match, then ease it in Tick.
+void AFPSCharacter::OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust)
+{
+    Super::OnStartCrouch(HalfHeightAdjust, ScaledHalfHeightAdjust);
+    CrouchCameraOffset += HalfHeightAdjust;
+}
+
+void AFPSCharacter::OnEndCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust)
+{
+    Super::OnEndCrouch(HalfHeightAdjust, ScaledHalfHeightAdjust);
+    CrouchCameraOffset -= HalfHeightAdjust;
+}
+
+void AFPSCharacter::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    UpdateCamera(DeltaSeconds);
+    UpdateLookAt();
+}
+
+void AFPSCharacter::UpdateCamera(float DeltaSeconds)
+{
+    // 0 when standing still, 1 at walk speed, more when sprinting.
+    const float Speed = GetVelocity().Size2D();
+    const bool bGrounded = GetCharacterMovement()->IsMovingOnGround();
+    const float SpeedRatio = bGrounded ? Speed / WalkSpeed : 0.f;
+
+    BobTime += DeltaSeconds * StridesPerSecond * FMath::Max(SpeedRatio, 0.f);
+    const float Phase = BobTime * 2.f * PI;
+    const float Up = FMath::Sin(Phase * 2.f) * BobHeight * FMath::Min(SpeedRatio, 1.5f);   // two steps per stride
+    const float Side = FMath::Sin(Phase) * BobSway * FMath::Min(SpeedRatio, 1.5f);
+
+    LeanAmount = FMath::FInterpTo(LeanAmount, LeanInput, DeltaSeconds, 8.f);
+    CrouchCameraOffset = FMath::FInterpTo(CrouchCameraOffset, 0.f, DeltaSeconds, 10.f);
+
+    Camera->SetRelativeLocation(CameraHome + FVector(0.f, Side + LeanAmount * LeanOffset, Up + CrouchCameraOffset));
+
+    // Lean also rolls the view. The camera uses the controller's rotation, so add roll to the controller.
+    if (AController* C = GetController())
+    {
+        FRotator R = C->GetControlRotation();
+        R.Roll = LeanAmount * LeanRoll;
+        C->SetControlRotation(R);
+    }
+}
+
+void AFPSCharacter::UpdateLookAt()
+{
+    const FVector Start = Camera->GetComponentLocation();
+    const FVector End = Start + Camera->GetForwardVector() * LookDistance;
+
+    FHitResult Hit;
+    FCollisionQueryParams Params(TEXT("LookAt"), false, this);
+    const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
+    LookedAt = bHit ? Hit.GetActor() : nullptr;
+}
+```
+</Code>
+
+What's going on in `UpdateCamera`:
+
+- **Head bob** uses a sine wave whose speed follows your stride. Up and down runs at **twice** the sideways frequency, because each stride has two footsteps. Both are scaled by speed, so standing still means no bob, and sprinting bobs more.
+- **Lean** eases `LeanAmount` toward the key input with `FInterpTo` (a smooth chase toward a target), then shifts the camera sideways and rolls the view.
+- **Crouch** in `ACharacter` drops the capsule at once, which would snap the camera down. `OnStartCrouch` tells us by how much; we add it back as an offset and ease that offset to zero, so the camera glides down instead.
+- **Look-at** traces from the camera every frame, 3 m ahead. That's cheap (one line trace); lesson 4-7 turns it into an interaction system.
+
+<Callout kind="warn" title="Motion sickness">
+Head bob, camera roll and big FOV changes make some players feel ill. Keep them gentle, and give players a setting to turn bob off. Exercise 1 adds one.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>A Blueprint child with arms
+
+<Steps title="BP_FPSCharacter">
+
+1. Build with the editor closed. If you don't have arms, add the **First Person** feature pack (**Add > Add Feature or Content Pack > First Person**); it includes arms and their animation Blueprint.
+2. Create `BP_FPSCharacter` from `FPSCharacter`. Select **Arms**: set the arms mesh and its animation class. Nudge its location until the hands sit low in view.
+3. Select **Mesh**: give it a full body (Manny or Quinn), Z −90, yaw −90, as in lesson 4-2. You won't see it, but its shadow and other players will.
+4. Assign `IMC_FPS` (a context with the six actions) and the actions in **Class Defaults > Input**.
+5. Set it as the Game Mode's **Default Pawn Class** and Play.
+
+</Steps>
+
+Look down: no body, but you can see its shadow. Walk: the camera bobs gently. Hold E: you lean right, round a corner. Press C: the view glides down.
+
+## <span class="sec-tag">Step 3</span>Show what you're looking at
+
+<BP name="BP_FPSCharacter" graph="Event Graph" rows={[
+  ['ev:Event Tick', 'pure:Get Looked At Actor', 'fn:Is Valid', 'fn:Print String|Text: Looking at {Display Name}|Key: Look|Duration: 0'],
+]} note="A temporary readout. Lesson 4-7 replaces it with an &quot;E: Pick up&quot; prompt for things you can interact with." />
+
+## <span class="sec-tag">Step 4</span>Camera shakes for impact
+
+A camera shake adds punch to landing, firing and explosions without touching your camera code. Make one with **Blueprint Class > CameraShakeBase** (in recent versions use the **Perlin Noise** or **Wave Oscillator** pattern), name it `CS_Land`, and set a short duration (0.25 s) and small rotation amplitude.
+
+<BP name="BP_FPSCharacter" graph="Event Graph" rows={[
+  ['ev:Event On Landed|Hit', 'pure:Get Velocity Z (before landing)', 'flow:Branch|Fell fast?', 'fn:Start Camera Shake|Target: Player Camera Manager|Shake Class: CS_Land|Scale: 1.0'],
+]} note="Shake only on hard landings; scale it by how fast you fell for a natural feel." />
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| You see your own body's inside | Body mesh visible to owner | Mesh: **Owner No See** |
+| Arms clip into walls | Arms are long and in the world | Pull them closer; use first-person rendering settings in 5.5+ |
+| Camera snaps down when crouching | No smoothing | Offset in `OnStartCrouch`, ease it out in Tick |
+| Head bob while standing still | Bob not scaled by speed | Multiply by speed ratio, as here |
+| Lean leaves the view tilted | Roll not reset | Lean eases back to 0 when the key is released; check `Completed` is bound |
+| Strafing feels slow | Speed applied to diagonal and sideways the same | Normal; or raise speed only when moving forward |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'How do you hide the body from its own player but not from others?', o:['Hidden In Game','Owner No See on the body mesh','Delete the mesh','Cast Shadow off'], a:1, w:'Owner No See hides it only from the owning player\'s view.'},
+  {q:'Why does vertical head bob run at twice the sideways frequency?', o:['It looks random','Each stride has two footsteps, each giving a small dip','Because of gravity','It doesn\'t matter'], a:1, w:'Up-down follows each step; side-to-side follows each full stride.'},
+  {q:'In first person, which should be true?', o:['Body turns toward movement','Body yaw follows the controller','Camera attached to a spring arm','Arms are Owner No See'], a:1, w:'The body faces where you look; arms are Only Owner See.'},
+  {q:'What does OnStartCrouch\'s HalfHeightAdjust let you do?', o:['Change the jump height','Smooth the camera drop by the amount the capsule shrank','Turn off crouching','Set the crouch speed'], a:1, w:'It\'s how much the capsule changed, which you can ease out.'},
+  {q:'Why give players a setting for head bob?', o:['It\'s required by Unreal','Bob and roll can cause motion sickness for some players','To save performance','For multiplayer'], a:1, w:'Comfort options are good practice for any first-person game.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A comfort setting
+
+Add a `bHeadBobEnabled` setting that a menu could change, and make lean only shift the camera, never roll it, when bob is off.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "FPS|Comfort")
+bool bHeadBobEnabled = true;
+```
+
+In `UpdateCamera`, multiply `Up` and `Side` by `bHeadBobEnabled ? 1.f : 0.f`, and set `R.Roll = bHeadBobEnabled ? LeanAmount * LeanRoll : 0.f`. Because it's `BlueprintReadWrite`, the settings menu in lesson 7-2 can set it on the player's pawn, and the save system can store it. It belongs to the player, not the level: save it with their settings, not their save game.
+</details>
+
+### 2. Sprint FOV kick
+
+Widen the field of view a little while sprinting, smoothly.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `float BaseFOV = 95.f; float SprintFOV = 105.f; bool bSprinting = false;`, set `bSprinting` in `StartSprint` and `StopSprint`, and in `UpdateCamera`:
+
+```cpp
+const float WantFOV = (bSprinting && SpeedRatio > 1.1f) ? SprintFOV : BaseFOV;
+Camera->SetFieldOfView(FMath::FInterpTo(Camera->FieldOfView, WantFOV, DeltaSeconds, 6.f));
+```
+
+Checking `SpeedRatio` means holding Shift while standing still doesn't zoom. Keep the kick to 10 degrees or so; more feels like a fisheye.
+</details>
+
+### 3. Footsteps on the bob
+
+Play a footstep sound each time the head bob reaches the bottom of a step, and only when on the ground.
+
+<details>
+<summary>Show a solution</summary>
+
+The vertical bob is `sin(Phase × 2)`, which hits its lowest point twice per stride. Detect the moment it crosses from falling to rising:
+
+```cpp
+const float UpNow = FMath::Sin(Phase * 2.f);
+if (bGrounded && SpeedRatio > 0.2f && PrevUp < UpNow && PrevPrevUp > PrevUp)
+{
+    UGameplayStatics::PlaySoundAtLocation(this, FootstepSound, GetActorLocation() - FVector(0, 0, 90));
+}
+PrevPrevUp = PrevUp;
+PrevUp = UpNow;
+```
+
+`FootstepSound` is an `EditDefaultsOnly` `USoundBase*`. Many games put footsteps on the animation instead (Sheet 5's anim notifies), which lines them up with the feet exactly; tying them to the bob is a good choice when the arms are all you animate.
+</details>

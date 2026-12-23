@@ -27,9 +27,9 @@ struct FInputActionInstance { FInputActionValue GetValue() const; float GetElaps
 struct FEnhancedInputActionEventBinding { uint32 GetHandle() const; };
 class UEnhancedInputComponent : public UInputComponent {
 public:
-    template <typename U> FEnhancedInputActionEventBinding& BindAction(const UInputAction* A, ETriggerEvent E, U* o, void (U::*f)(const FInputActionValue&));
-    template <typename U> FEnhancedInputActionEventBinding& BindAction(const UInputAction* A, ETriggerEvent E, U* o, void (U::*f)());
-    template <typename U> FEnhancedInputActionEventBinding& BindAction(const UInputAction* A, ETriggerEvent E, U* o, void (U::*f)(const FInputActionInstance&));
+    template <typename U, typename C, typename = std::enable_if_t<std::is_base_of_v<C, U>>> FEnhancedInputActionEventBinding& BindAction(const UInputAction* A, ETriggerEvent E, U* o, void (C::*f)(const FInputActionValue&));
+    template <typename U, typename C, typename = std::enable_if_t<std::is_base_of_v<C, U>>> FEnhancedInputActionEventBinding& BindAction(const UInputAction* A, ETriggerEvent E, U* o, void (C::*f)());
+    template <typename U, typename C, typename = std::enable_if_t<std::is_base_of_v<C, U>>> FEnhancedInputActionEventBinding& BindAction(const UInputAction* A, ETriggerEvent E, U* o, void (C::*f)(const FInputActionInstance&));
     template <typename U> FEnhancedInputActionEventBinding& BindAction(const UInputAction* A, ETriggerEvent E, U* o, FName FunctionName);
     bool RemoveBindingByHandle(uint32 H); void ClearActionBindings();
 };
@@ -56,9 +56,11 @@ public:
     void AddMovementInput(FVector Dir, float Scale = 1.f, bool bForce = false); void AddControllerYawInput(float V); void AddControllerPitchInput(float V); void AddControllerRollInput(float V);
     virtual UPawnMovementComponent* GetMovementComponent() const; FVector GetLastMovementInputVector() const; FVector GetPendingMovementInputVector() const; void SpawnDefaultController();
     float BaseEyeHeight = 64; APlayerController* GetLocalViewingPlayerController() const;
+    TObjectPtr<AController> Controller;
 };
 class UMovementComponent : public UActorComponent { public: FVector Velocity; float GetMaxSpeed() const; void StopMovementImmediately(); bool bConstrainToPlane = false; USceneComponent* UpdatedComponent = nullptr; void SetUpdatedComponent(USceneComponent* C); };
-class UNavMovementComponent : public UMovementComponent { public: struct { bool bCanCrouch = false; bool bCanJump = true; bool bCanWalk = true; bool bCanSwim = true; bool bCanFly = false; } NavAgentProps; };
+struct FNavAgentProperties { bool bCanCrouch = false; bool bCanJump = true; bool bCanWalk = true; bool bCanSwim = true; bool bCanFly = false; float AgentRadius = 0, AgentHeight = 0; };
+class UNavMovementComponent : public UMovementComponent { public: FNavAgentProperties NavAgentProps; FNavAgentProperties& GetNavAgentPropertiesRef() { return NavAgentProps; } };
 class UPawnMovementComponent : public UNavMovementComponent { public: bool IsFalling() const; bool IsMovingOnGround() const; bool IsCrouching() const; bool IsFlying() const; bool IsSwimming() const; };
 class UFloatingPawnMovement : public UPawnMovementComponent { public: float MaxSpeed = 1200, Acceleration = 4000, Deceleration = 8000, TurningBoost = 8; };
 enum EMovementMode { MOVE_None, MOVE_Walking, MOVE_NavWalking, MOVE_Falling, MOVE_Swimming, MOVE_Flying, MOVE_Custom };
@@ -145,6 +147,8 @@ class USoundAttenuation : public UObject {}; class USoundConcurrency : public UO
 class USoundBase : public UObject { public: float GetDuration() const; }; class USoundWave : public USoundBase {}; class USoundCue : public USoundBase {}; class UMetaSoundSource : public USoundBase {};
 class USoundClass : public UObject {}; class USoundMix : public UObject {};
 class USaveGame : public UObject {};
+using FAsyncSaveGameToSlotDelegate = TDelegate<void(const FString&, int32, bool)>;
+using FAsyncLoadGameFromSlotDelegate = TDelegate<void(const FString&, int32, USaveGame*)>;
 class UParticleSystem : public UObject {}; class UParticleSystemComponent : public UPrimitiveComponent {};
 class UMaterialInterface : public UObject {};
 class UMaterial : public UMaterialInterface {};

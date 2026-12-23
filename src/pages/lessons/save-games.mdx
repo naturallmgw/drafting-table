@@ -1,0 +1,534 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Saving and loading"
+sheet: g
+module: g8
+meta: about 2½ hours · after lesson 4-7 · 5 C++ files · 5-question quiz · 3 exercises
+lede: "A save file is a snapshot of what changed: where the player stood, what they carried, which doors they opened and which pickups they took. Unreal's USaveGame turns a class full of UPROPERTYs into a file in a named slot. You'll build a save system with three slots that remembers the player and the world, saves without a hitch, survives you adding fields later, and stays out of the way of the rest of your code."
+video: RzsIU3TNWRs
+videoNote: "A practical look at saving game data with USaveGame: what to put in it, and saving and loading it. This lesson wraps that in a subsystem with slots, world state and versioning."
+more:
+  - NhlcWX0nkzA
+next:
+  href: lessons/gameplay-ability-system/
+  label: "Next: the Gameplay Ability System"
+buildsOn:
+  - interaction-inventory
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Gather, write, rebuild
+
+<Fig name="g8-save" wide caption="Saving copies the facts that matter out of the running game into a <b>USaveGame</b> object, then writes it to a slot on disk. Loading reads the slot, opens the level exactly as it was designed, and then applies the differences: move the player, refill the inventory, open door 7, remove crate 12." />
+
+Three rules keep save systems sane:
+
+1. **Save facts, not objects.** An actor pointer means nothing after a restart: the actor will be a new object. Save **ids** (a name, a row, an asset path) and **numbers**.
+2. **Save what changed.** The level file already knows where every pickup starts. The save only needs "pickup Potion_3 is gone".
+3. **Version the file.** You'll add fields after players have saves. A version number lets you upgrade old saves instead of breaking them.
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity leaves saving to you: `PlayerPrefs`, `JsonUtility` to a file, or a plugin. Unreal's `USaveGame` is the built-in equivalent: any `UPROPERTY` in it is serialised to a binary file in `Saved/SaveGames/<Slot>.sav`, including arrays, maps, structs and references to assets.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>The save object
+
+<Code file="MySaveGame.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/SaveGame.h"
+#include "MySaveGame.generated.h"
+
+class UItemData;
+
+USTRUCT()
+struct FSavedStack
+{
+    GENERATED_BODY()
+    // Soft: a path to the item's data asset, not a pointer to a loaded object.
+    UPROPERTY() TSoftObjectPtr<UItemData> Item;
+    UPROPERTY() int32 Count = 0;
+};
+
+UCLASS()
+class MYGAME_API UMySaveGame : public USaveGame
+{
+    GENERATED_BODY()
+
+public:
+    // Bump when the layout changes, and teach the loader to upgrade older files.
+    static constexpr int32 CurrentVersion = 2;
+
+    UPROPERTY() int32 Version = CurrentVersion;
+
+    // Shown in the slot list.
+    UPROPERTY() FString LevelName;
+    UPROPERTY() FDateTime SavedAt;
+    UPROPERTY() float PlayTimeSeconds = 0.f;
+
+    // The player.
+    UPROPERTY() FTransform PlayerTransform;
+    UPROPERTY() float Health = 100.f;
+    UPROPERTY() TArray<FSavedStack> Inventory;
+
+    // The world: "Level/ActorId" keys.
+    UPROPERTY() TSet<FName> RemovedActors;   // picked up, broken, killed
+    UPROPERTY() TSet<FName> FlaggedActors;   // opened, switched on, solved
+
+    // Added in version 2. Old saves won't have it: the loader fills in a default.
+    UPROPERTY() int32 Gold = 0;
+};
+```
+</Code>
+
+Every field is a plain value, a struct, a container or a **soft** reference. `FDateTime` and `FTransform` serialise as they are.
+
+## <span class="sec-tag">Step 2</span>A component for world objects
+
+Each placed object that can change gets a tiny component. It does two things: on load, it asks the save whether its object was removed or flagged; while playing, it reports changes.
+
+<Code file="PersistentStateComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "PersistentStateComponent.generated.h"
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnStateRestored, bool, bFlagged);
+
+// Add to placed actors whose state should survive saving: pickups, doors, crates, levers.
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UPersistentStateComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    // Doors, levers: call when opened or closed.
+    UFUNCTION(BlueprintCallable, Category = "Save")
+    void SetFlagged(bool bFlagged);
+
+    // Fires in BeginPlay with the saved flag, so a door can snap open.
+    UPROPERTY(BlueprintAssignable, Category = "Save")
+    FOnStateRestored OnStateRestored;
+
+    FName GetKey() const;
+
+protected:
+    virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
+    // Destroying the owner (picking it up, breaking it) is remembered as removal.
+    UPROPERTY(EditAnywhere, Category = "Save")
+    bool bRememberDestroyed = true;
+};
+```
+</Code>
+
+<Code file="PersistentStateComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "PersistentStateComponent.h"
+#include "SaveSubsystem.h"
+#include "Kismet/GameplayStatics.h"
+#include "Engine/GameInstance.h"
+
+FName UPersistentStateComponent::GetKey() const
+{
+    // Placed actors keep the same name every time the level loads, e.g. "BP_Pickup_C_3".
+    const FString Level = UGameplayStatics::GetCurrentLevelName(this);
+    return FName(Level + TEXT("/") + GetOwner()->GetName());
+}
+
+void UPersistentStateComponent::BeginPlay()
+{
+    Super::BeginPlay();
+
+    USaveSubsystem* Saves = GetOwner()->GetGameInstance()->GetSubsystem<USaveSubsystem>();
+    if (!Saves)
+    {
+        return;
+    }
+    if (Saves->IsRemoved(GetKey()))
+    {
+        bRememberDestroyed = false;   // don't record this destroy as a new change
+        GetOwner()->Destroy();
+        return;
+    }
+    OnStateRestored.Broadcast(Saves->IsFlagged(GetKey()));
+}
+
+void UPersistentStateComponent::EndPlay(const EEndPlayReason::Type Reason)
+{
+    // Only an explicit Destroy counts, not the level unloading or the game quitting.
+    if (Reason == EEndPlayReason::Destroyed && bRememberDestroyed)
+    {
+        if (USaveSubsystem* Saves = GetOwner()->GetGameInstance()->GetSubsystem<USaveSubsystem>())
+        {
+            Saves->MarkRemoved(GetKey());
+        }
+    }
+    Super::EndPlay(Reason);
+}
+
+void UPersistentStateComponent::SetFlagged(bool bFlagged)
+{
+    if (USaveSubsystem* Saves = GetOwner()->GetGameInstance()->GetSubsystem<USaveSubsystem>())
+    {
+        Saves->SetFlag(GetKey(), bFlagged);
+    }
+}
+```
+</Code>
+
+<Callout kind="warn" title="Spawned actors have no stable name">
+Placed actors are named when the level is saved, so `BP_Pickup_C_3` is the same every time. An actor spawned at runtime (a dropped item, a loot crate) gets a new name each session. For those, save their *class and transform* instead (exercise 2), and give them `bRememberDestroyed = false`.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>The save subsystem
+
+A game instance subsystem (lesson 3-8) holds the current save across level loads and does all reading and writing.
+
+<Code file="SaveSubsystem.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "SaveSubsystem.generated.h"
+
+class UMySaveGame;
+class ACharacter;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnSaveFinished, int32, Slot, bool, bSuccess);
+
+UCLASS()
+class MYGAME_API USaveSubsystem : public UGameInstanceSubsystem
+{
+    GENERATED_BODY()
+
+public:
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+
+    static constexpr int32 NumSlots = 3;
+
+    // Start fresh (main menu "New game").
+    UFUNCTION(BlueprintCallable, Category = "Save") void NewGame();
+
+    // Write the current game to a slot, in the background.
+    UFUNCTION(BlueprintCallable, Category = "Save") void SaveToSlot(int32 Slot);
+
+    // Read a slot and travel to its level. Returns false if the slot is empty or unreadable.
+    UFUNCTION(BlueprintCallable, Category = "Save") bool LoadFromSlot(int32 Slot);
+
+    UFUNCTION(BlueprintPure, Category = "Save") bool SlotExists(int32 Slot) const;
+    UFUNCTION(BlueprintCallable, Category = "Save") FString DescribeSlot(int32 Slot) const;
+
+    // Called by the player pawn in BeginPlay: move it, set health, refill the inventory.
+    UFUNCTION(BlueprintCallable, Category = "Save") void RestorePlayer(ACharacter* Player);
+
+    UPROPERTY(BlueprintAssignable, Category = "Save") FOnSaveFinished OnSaveFinished;
+
+    // Used by UPersistentStateComponent.
+    bool IsRemoved(FName Key) const;
+    bool IsFlagged(FName Key) const;
+    void MarkRemoved(FName Key);
+    void SetFlag(FName Key, bool bOn);
+
+private:
+    UPROPERTY() TObjectPtr<UMySaveGame> Current;
+    bool bRestorePlayerOnSpawn = false;
+    double SessionStart = 0.0;
+
+    static FString SlotName(int32 Slot) { return FString::Printf(TEXT("Slot_%d"), Slot); }
+    void CapturePlayer();
+    static void Upgrade(UMySaveGame* Save);
+};
+```
+</Code>
+
+<Code file="SaveSubsystem.cpp" on="Source/MyGame/Private">
+```cpp
+#include "SaveSubsystem.h"
+#include "MySaveGame.h"
+#include "ItemData.h"
+#include "InventoryComponent.h"
+#include "HealthComponent.h"
+#include "GameFramework/Character.h"
+#include "Kismet/GameplayStatics.h"
+#include "Engine/World.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogSave, Log, All);
+
+void USaveSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+    Super::Initialize(Collection);
+    NewGame();
+}
+
+void USaveSubsystem::NewGame()
+{
+    Current = Cast<UMySaveGame>(UGameplayStatics::CreateSaveGameObject(UMySaveGame::StaticClass()));
+    bRestorePlayerOnSpawn = false;
+    SessionStart = FPlatformTime::Seconds();
+}
+
+void USaveSubsystem::CapturePlayer()
+{
+    ACharacter* Player = UGameplayStatics::GetPlayerCharacter(this, 0);
+    if (!Player || !Current)
+    {
+        return;
+    }
+    Current->LevelName = UGameplayStatics::GetCurrentLevelName(this);
+    Current->PlayerTransform = Player->GetActorTransform();
+
+    if (const UHealthComponent* Health = Player->FindComponentByClass<UHealthComponent>())
+    {
+        Current->Health = Health->GetHealth();
+    }
+    Current->Inventory.Reset();
+    if (const UInventoryComponent* Inv = Player->FindComponentByClass<UInventoryComponent>())
+    {
+        for (const FItemStack& S : Inv->GetSlots())
+        {
+            if (!S.IsEmpty())
+            {
+                FSavedStack Saved;
+                Saved.Item = S.Item.Get();
+                Saved.Count = S.Count;
+                Current->Inventory.Add(Saved);
+            }
+        }
+    }
+}
+
+void USaveSubsystem::SaveToSlot(int32 Slot)
+{
+    if (!Current || Slot < 0 || Slot >= NumSlots)
+    {
+        return;
+    }
+    CapturePlayer();
+    Current->Version = UMySaveGame::CurrentVersion;
+    Current->SavedAt = FDateTime::Now();
+    Current->PlayTimeSeconds += FPlatformTime::Seconds() - SessionStart;
+    SessionStart = FPlatformTime::Seconds();
+
+    // Serialising happens now; writing the file happens on another thread, so the game doesn't hitch.
+    UGameplayStatics::AsyncSaveGameToSlot(Current, SlotName(Slot), 0,
+        FAsyncSaveGameToSlotDelegate::CreateWeakLambda(this, [this, Slot](const FString& Name, int32 User, bool bOk)
+        {
+            UE_LOG(LogSave, Log, TEXT("Saved %s: %s"), *Name, bOk ? TEXT("ok") : TEXT("FAILED"));
+            OnSaveFinished.Broadcast(Slot, bOk);
+        }));
+}
+
+bool USaveSubsystem::SlotExists(int32 Slot) const
+{
+    return UGameplayStatics::DoesSaveGameExist(SlotName(Slot), 0);
+}
+
+FString USaveSubsystem::DescribeSlot(int32 Slot) const
+{
+    const UMySaveGame* S = Cast<UMySaveGame>(UGameplayStatics::LoadGameFromSlot(SlotName(Slot), 0));
+    if (!S)
+    {
+        return TEXT("(empty)");
+    }
+    const int32 Minutes = FMath::FloorToInt(S->PlayTimeSeconds / 60.f);
+    return FString::Printf(TEXT("%s, %dh %02dm"), *S->LevelName, Minutes / 60, Minutes % 60);
+}
+
+bool USaveSubsystem::LoadFromSlot(int32 Slot)
+{
+    UMySaveGame* Loaded = Cast<UMySaveGame>(UGameplayStatics::LoadGameFromSlot(SlotName(Slot), 0));
+    if (!Loaded)
+    {
+        UE_LOG(LogSave, Warning, TEXT("Slot %d is empty or unreadable"), Slot);
+        return false;
+    }
+    if (Loaded->Version > UMySaveGame::CurrentVersion)
+    {
+        UE_LOG(LogSave, Error, TEXT("Slot %d was saved by a newer version of the game"), Slot);
+        return false;
+    }
+    Upgrade(Loaded);
+
+    Current = Loaded;
+    bRestorePlayerOnSpawn = true;
+    SessionStart = FPlatformTime::Seconds();
+    UGameplayStatics::OpenLevel(this, FName(*Current->LevelName));   // world objects restore themselves
+    return true;
+}
+
+void USaveSubsystem::Upgrade(UMySaveGame* Save)
+{
+    // Version 1 had no gold: give old saves a starting purse.
+    if (Save->Version < 2)
+    {
+        Save->Gold = 50;
+    }
+    Save->Version = UMySaveGame::CurrentVersion;
+}
+
+void USaveSubsystem::RestorePlayer(ACharacter* Player)
+{
+    if (!bRestorePlayerOnSpawn || !Player || !Current)
+    {
+        return;
+    }
+    bRestorePlayerOnSpawn = false;
+
+    Player->SetActorTransform(Current->PlayerTransform, false, nullptr, ETeleportType::TeleportPhysics);
+    if (AController* C = Player->GetController())
+    {
+        C->SetControlRotation(Current->PlayerTransform.Rotator());
+    }
+    if (UHealthComponent* Health = Player->FindComponentByClass<UHealthComponent>())
+    {
+        Health->SetHealth(Current->Health);
+    }
+    if (UInventoryComponent* Inv = Player->FindComponentByClass<UInventoryComponent>())
+    {
+        Inv->Clear();
+        for (const FSavedStack& S : Current->Inventory)
+        {
+            if (UItemData* Item = S.Item.LoadSynchronous())   // small assets, loading screen time
+            {
+                Inv->AddItem(Item, S.Count);
+            }
+        }
+    }
+}
+
+bool USaveSubsystem::IsRemoved(FName Key) const { return Current && Current->RemovedActors.Contains(Key); }
+bool USaveSubsystem::IsFlagged(FName Key) const { return Current && Current->FlaggedActors.Contains(Key); }
+void USaveSubsystem::MarkRemoved(FName Key) { if (Current) Current->RemovedActors.Add(Key); }
+
+void USaveSubsystem::SetFlag(FName Key, bool bOn)
+{
+    if (!Current) return;
+    if (bOn) Current->FlaggedActors.Add(Key); else Current->FlaggedActors.Remove(Key);
+}
+```
+</Code>
+
+The flow, end to end:
+
+- **While playing**, world objects tell the subsystem about changes as they happen (a pickup is destroyed, a door opens). The current save object is always up to date for the world.
+- **Saving** captures the player (transform, health, inventory) and writes in the background with `AsyncSaveGameToSlot`.
+- **Loading** reads the slot, upgrades it if old, and opens the saved level. As the level loads, each persistent component asks "was I removed?" in BeginPlay. The player pawn calls `RestorePlayer` in its BeginPlay.
+- **Versioning** lives in one function, `Upgrade`. A save from a *newer* build is refused rather than half-loaded.
+
+## <span class="sec-tag">Step 4</span>Wire it into the game
+
+<Steps title="Make things remember">
+
+1. Build with the editor closed. Add a **Persistent State** component to `BP_Pickup` (lesson 4-7), to breakable crates, and to doors.
+2. In your door Blueprint, call **Set Flagged** (true when opened, false when closed), and bind **On State Restored** to snap open with no animation when the flag is true.
+3. In your player character's **Event BeginPlay**, call **Get SaveSubsystem > Restore Player (self)**.
+4. Add debug keys while you test: F5 saves to slot 0, F9 loads slot 0.
+
+</Steps>
+
+<BP name="BP_Door" graph="Event Graph" rows={[
+  ['ev:On State Restored (PersistentState)|B Flagged', 'flow:Branch|Condition: B Flagged', 'fn:Set Relative Location|Door Panel: Open position (no timeline)'],
+  ['ev:Interact (Interactable)|By', 'fn:Toggle Open (timeline)', 'fn:Set Flagged|Target: PersistentState|B Flagged: Is Open'],
+]} />
+
+<BP name="BP_Hero" graph="Event Graph" rows={[
+  ['ev:Keyboard F5', 'pure:Get SaveSubsystem', 'fn:Save To Slot|Slot: 0'],
+  ['ev:Keyboard F9', 'pure:Get SaveSubsystem', 'fn:Load From Slot|Slot: 0'],
+]} note="Plain keyboard events are fine for debug keys; real menus come in Sheet 7 (lesson 7-2 builds the save slot screen)." />
+
+Test it: pick up two potions, open a door, walk somewhere, press F5. Pick up a third potion, close the door, press F9. You're back where you saved, with two potions, the door open and the third potion back on its shelf.
+
+<Callout kind="unreal" title="Where saves go">
+In the editor, saves go in your project's `Saved/SaveGames/` folder. In a packaged Windows game, under `%LOCALAPPDATA%/<Project>/Saved/SaveGames/`. Delete the files there to start clean while testing.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>What not to save
+
+| Don't save | Because | Save instead |
+|---|---|---|
+| Pointers to actors | They're new objects after loading | Ids (actor names, row names) |
+| Loaded assets as hard references | Fine for small data assets, but large meshes and textures bloat the save's dependencies | Soft references |
+| Derived values (max health from level, damage from weapon) | They come from data that may be rebalanced | The inputs (level, weapon id) |
+| Mid-animation state, particle states | Nobody notices if they restart | Nothing |
+| Settings (volume, sensitivity) | They belong to the machine, not the story | Game user settings (lesson 7-2) |
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| A field is always default after loading | Not a `UPROPERTY` | Every saved field needs `UPROPERTY()` |
+| Pickups come back after loading | The component's key changed, or it's a spawned actor | Use placed actors; check the key in the log |
+| Picked-up items vanish in other levels | Keys don't include the level | Prefix with the level name, as `GetKey` does |
+| Player loads at the Player Start | `RestorePlayer` not called, or called before the pawn is possessed | Call it from the pawn's BeginPlay |
+| Old saves crash or load wrong after an update | No versioning | Bump `CurrentVersion`, handle it in `Upgrade` |
+| Saving stutters the game | Synchronous save of a big file | Use `AsyncSaveGameToSlot` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why save "BP_Pickup_C_3 removed" instead of the pickup\'s pointer?', o:['Pointers are too big','After loading, the pickup is a new object; only its id is the same','The GC deletes saves','Pointers can\'t be UPROPERTYs'], a:1, w:'Save facts and ids, not objects.'},
+  {q:'Why does the component only record removal when EndPlay\'s reason is Destroyed?', o:['It\'s faster','EndPlay also runs when the level unloads or the game quits, which aren\'t removals','Destroyed is the only reason','For multiplayer'], a:1, w:'Otherwise every level change would mark everything as removed.'},
+  {q:'What is the Version field for?', o:['Showing in menus','Upgrading saves made before the layout changed','Encryption','The engine version'], a:1, w:'It tells the loader which upgrades an old save needs.'},
+  {q:'Why AsyncSaveGameToSlot?', o:['It compresses the file','The file is written on another thread, so the game doesn\'t hitch','It saves to the cloud','It\'s required on consoles only'], a:1, w:'Async saving avoids a frame spike while writing.'},
+  {q:'Where should mouse sensitivity be saved?', o:['In every save slot','In the player\'s settings (game user settings), not the story save','In the level','In the Player State'], a:1, w:'Settings belong to the machine and player, not a playthrough.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Autosave
+
+Save to a fourth, hidden slot every two minutes and when entering a checkpoint trigger, without overwriting the player's three slots.
+
+<details>
+<summary>Show a solution</summary>
+
+Give autosave its own slot name so it never touches slots 0 to 2: add `UFUNCTION(BlueprintCallable) void Autosave();` that does what `SaveToSlot` does with the slot name `Autosave`. (Split `SaveToSlot` into a public function and a private `SaveToName(const FString&)` both can call.)
+
+A subsystem has no level of its own to run timers in, so start the two-minute timer from something that lives in the level: the Game Mode's `StartPlay` (`SetTimer(..., 120.f, true)` calling **Autosave**), and a checkpoint trigger Blueprint that calls **Autosave** on overlap. Skip an autosave when the player is falling, low on health or in combat: an autosave a second before death is worse than none. The load menu then shows **Continue** for the newest of the autosave and the three slots, by `SavedAt`.
+</details>
+
+### 2. Remember dropped items
+
+Items dropped from the inventory are spawned, so they have no stable name. Save and restore them.
+
+<details>
+<summary>Show a solution</summary>
+
+Add to the save:
+
+```cpp
+USTRUCT() struct FSavedDrop
+{
+    GENERATED_BODY()
+    UPROPERTY() FString Level;
+    UPROPERTY() FTransform Where;
+    UPROPERTY() TSoftObjectPtr<UItemData> Item;
+    UPROPERTY() int32 Count = 0;
+};
+UPROPERTY() TArray<FSavedDrop> Drops;
+```
+
+When saving, find all `APickup` actors with a tag `Dropped` (add the tag in `DropSlot`) and record them. When a level loads (a world subsystem's `OnWorldBeginPlay`, or the Game Mode's `StartPlay`), spawn a pickup for each saved drop in that level, deferred, with `Setup`. Give dropped pickups `bRememberDestroyed = false`, because their removal is handled by them simply not being in the next save's `Drops`.
+</details>
+
+### 3. A slot list without loading everything
+
+`DescribeSlot` loads the whole save to show one line. With big saves and a slow disk that's a delay on the menu. What would you change?
+
+<details>
+<summary>Show a solution</summary>
+
+Write a second, tiny save next to each slot: `UMySaveHeader` with only level name, time and play time, in `Slot_N_Header`. `SaveToSlot` writes both (header first, both async). The menu loads only headers. If a header is missing (an old save), fall back to loading the full slot once and writing a header for next time. Many games also store a small screenshot in the header: `FScreenshotRequest` or a scene capture saved as PNG bytes in a `TArray<uint8>`.
+</details>

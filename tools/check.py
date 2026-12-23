@@ -53,12 +53,12 @@ def uht(code):
         body = code[gb:body_end if body_end > 0 else len(code)]
         extra = ''
         if name.startswith('I') and not base:   # an interface: UHT adds static Execute_ functions
-            for fm in re.finditer(r'UFUNCTION\(([^)]*)\)\s*([\w:<>\*& ]+?)\s+(\w+)\s*\(([^)]*)\)', body):
+            for fm in re.finditer(r'UFUNCTION\(([^)]*)\)\s*([\w:<>\*& ]+?)\s+(\w+)\s*\(([^)]*)\)(\s*const)?', body):
                 if 'BlueprintNativeEvent' in fm.group(1) or 'BlueprintImplementableEvent' in fm.group(1):
                     params = fm.group(4).strip()
                     extra += f' static {fm.group(2).strip()} Execute_{fm.group(3)}(const UObject* O{", " + params if params else ""});'
                     if 'BlueprintNativeEvent' in fm.group(1):
-                        extra += f' virtual {fm.group(2).strip()} {fm.group(3)}_Implementation({params});'
+                        extra += f' virtual {fm.group(2).strip()} {fm.group(3)}_Implementation({params}){fm.group(5) or ""};'
         sup = f'using Super = {base}; ' if base else ''
         rep = f'public: {sup}using ThisClass = {name}; static UClass* StaticClass(); static UScriptStruct* StaticStruct();{extra} '
         rep += 'private: ' if kind == 'class' else ''

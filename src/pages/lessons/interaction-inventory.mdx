@@ -1,0 +1,627 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Interaction, pickups and inventory"
+sheet: g
+module: g7
+meta: about 3 hours · after lesson 4-6 · 8 C++ files · 5-question quiz · 3 exercises
+lede: "Look at a door and a prompt says “E Open”; look at a potion and it says “E Pick up”. Behind that is a small, reusable system: an interface for anything you can interact with, a component on the player that finds what you're looking at, items described as data assets, and an inventory component that stacks, uses and drops them. You'll build all four, and they'll work for a first- or third-person player alike."
+video: tu10-q_Vc6A
+videoNote: "A simple interaction and pickup system built in the editor. This lesson builds the same idea in C++ with an interface, then adds data-driven items and a stacking inventory."
+next:
+  href: lessons/save-games/
+  label: "Next: saving and loading"
+buildsOn:
+  - health-damage
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Look, prompt, take, stack
+
+<Fig name="g7-inventory" wide caption="The player's interactor traces ahead a few times a second. If it finds something that implements <b>Interactable</b>, it shows its prompt. A pickup holds a reference to an item <b>data asset</b> and a count. The inventory is a fixed row of slots, each a stack of one item type." />
+
+Four pieces, each with one job:
+
+| Piece | Kind | Job |
+|---|---|---|
+| `IInteractable` | Interface | "You can interact with me; here's my prompt" |
+| `UInteractorComponent` | Component on the player | Find what's in front of you; call `Interact` on it |
+| `UItemData` | Primary data asset | Describe an item type: name, icon, stack size, what using it does |
+| `UInventoryComponent` | Component on the player (or a chest) | Hold stacks; add, remove, use, drop |
+
+A door, a lever, an NPC and a pickup all implement the same interface. The interactor never needs to know which it's looking at, as in lesson 3-7.
+
+<Callout kind="unity" title="Coming from Unity?">
+This is the classic Unity pattern of a raycast from the camera, `TryGetComponent<IInteractable>()`, and ScriptableObject items. The Unreal versions: a line trace, `Implements<UInteractable>()` with `Execute_`, and data assets.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>The interface and the item data
+
+<Code file="Interactable.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "UObject/Interface.h"
+#include "Interactable.generated.h"
+
+UINTERFACE(MinimalAPI, Blueprintable)
+class UInteractable : public UInterface
+{
+    GENERATED_BODY()
+};
+
+class MYGAME_API IInteractable
+{
+    GENERATED_BODY()
+
+public:
+    // Do the thing: open, pick up, talk.
+    UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Interaction")
+    void Interact(APawn* By);
+
+    // What the prompt says, e.g. "Pick up Potion ×3". Empty text means "not right now".
+    UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Interaction")
+    FText GetInteractPrompt(APawn* By) const;
+};
+```
+</Code>
+
+<Code file="ItemData.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
+#include "ItemData.generated.h"
+
+class UTexture2D;
+class UStaticMesh;
+
+// One kind of item. Make one data asset per item: DA_Potion, DA_Key, DA_Arrow.
+UCLASS(BlueprintType)
+class MYGAME_API UItemData : public UPrimaryDataAsset
+{
+    GENERATED_BODY()
+
+public:
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Item") FText DisplayName;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Item", meta = (MultiLine = "true")) FText Description;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Item") TSoftObjectPtr<UTexture2D> Icon;
+    // How the item looks when dropped in the world.
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Item") TObjectPtr<UStaticMesh> WorldMesh;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Item", meta = (ClampMin = "1")) int32 MaxStack = 1;
+
+    // Using it consumes one and heals this much. 0 = can't be used directly.
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Item|Use", meta = (ClampMin = "0")) float HealAmount = 0.f;
+
+    bool IsUsable() const { return HealAmount > 0.f; }
+
+    virtual FPrimaryAssetId GetPrimaryAssetId() const override
+    {
+        return FPrimaryAssetId(TEXT("Item"), GetFName());
+    }
+};
+```
+</Code>
+
+## <span class="sec-tag">Step 2</span>The inventory
+
+<Code file="InventoryComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "InventoryComponent.generated.h"
+
+class UItemData;
+
+USTRUCT(BlueprintType)
+struct FItemStack
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TObjectPtr<UItemData> Item;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 Count = 0;
+
+    bool IsEmpty() const { return !Item || Count <= 0; }
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnInventoryChanged);
+
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UInventoryComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UInventoryComponent();
+
+    // Add up to Count of Item. Returns how many didn't fit (0 = all added).
+    UFUNCTION(BlueprintCallable, Category = "Inventory")
+    int32 AddItem(UItemData* Item, int32 Count = 1);
+
+    // Remove up to Count of Item from anywhere. Returns how many were removed.
+    UFUNCTION(BlueprintCallable, Category = "Inventory")
+    int32 RemoveItem(UItemData* Item, int32 Count = 1);
+
+    UFUNCTION(BlueprintPure, Category = "Inventory")
+    int32 CountOf(const UItemData* Item) const;
+
+    // Use one item from a slot (e.g. drink a potion). Returns true if something happened.
+    UFUNCTION(BlueprintCallable, Category = "Inventory")
+    bool UseSlot(int32 SlotIndex);
+
+    // Drop a whole slot in front of the owner as a pickup.
+    UFUNCTION(BlueprintCallable, Category = "Inventory")
+    bool DropSlot(int32 SlotIndex);
+
+    UFUNCTION(BlueprintPure, Category = "Inventory")
+    const TArray<FItemStack>& GetSlots() const { return Slots; }
+
+    // Empty every slot (used when loading a save).
+    UFUNCTION(BlueprintCallable, Category = "Inventory")
+    void Clear() { for (FItemStack& S : Slots) S = FItemStack(); OnInventoryChanged.Broadcast(); }
+
+    UPROPERTY(BlueprintAssignable, Category = "Inventory")
+    FOnInventoryChanged OnInventoryChanged;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Inventory", meta = (ClampMin = "1", ClampMax = "64"))
+    int32 SlotCount = 8;
+
+    // Pickup actor class to spawn when dropping.
+    UPROPERTY(EditDefaultsOnly, Category = "Inventory")
+    TSubclassOf<AActor> PickupClass;
+
+    UPROPERTY(VisibleInstanceOnly, Category = "Inventory")
+    TArray<FItemStack> Slots;
+};
+```
+</Code>
+
+<Code file="InventoryComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "InventoryComponent.h"
+#include "ItemData.h"
+#include "Pickup.h"
+#include "HealthComponent.h"
+#include "Engine/World.h"
+
+UInventoryComponent::UInventoryComponent()
+{
+    PrimaryComponentTick.bCanEverTick = false;
+}
+
+void UInventoryComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    Slots.SetNum(SlotCount);
+}
+
+int32 UInventoryComponent::AddItem(UItemData* Item, int32 Count)
+{
+    if (!Item || Count <= 0)
+    {
+        return Count;
+    }
+    int32 Left = Count;
+
+    // 1. Top up stacks of the same item that have room.
+    for (FItemStack& S : Slots)
+    {
+        if (Left == 0) break;
+        if (S.Item == Item && S.Count < Item->MaxStack)
+        {
+            const int32 Moved = FMath::Min(Left, Item->MaxStack - S.Count);
+            S.Count += Moved;
+            Left -= Moved;
+        }
+    }
+    // 2. Start new stacks in empty slots.
+    for (FItemStack& S : Slots)
+    {
+        if (Left == 0) break;
+        if (S.IsEmpty())
+        {
+            const int32 Moved = FMath::Min(Left, Item->MaxStack);
+            S.Item = Item;
+            S.Count = Moved;
+            Left -= Moved;
+        }
+    }
+
+    if (Left != Count)
+    {
+        OnInventoryChanged.Broadcast();
+    }
+    return Left;
+}
+
+int32 UInventoryComponent::RemoveItem(UItemData* Item, int32 Count)
+{
+    int32 Removed = 0;
+    // Take from the last stacks first, so the first slot stays full longest.
+    for (int32 i = Slots.Num() - 1; i >= 0 && Removed < Count; --i)
+    {
+        FItemStack& S = Slots[i];
+        if (S.Item == Item)
+        {
+            const int32 Take = FMath::Min(Count - Removed, S.Count);
+            S.Count -= Take;
+            Removed += Take;
+            if (S.Count == 0) S.Item = nullptr;
+        }
+    }
+    if (Removed > 0)
+    {
+        OnInventoryChanged.Broadcast();
+    }
+    return Removed;
+}
+
+int32 UInventoryComponent::CountOf(const UItemData* Item) const
+{
+    int32 Total = 0;
+    for (const FItemStack& S : Slots)
+    {
+        if (S.Item == Item) Total += S.Count;
+    }
+    return Total;
+}
+
+bool UInventoryComponent::UseSlot(int32 SlotIndex)
+{
+    if (!Slots.IsValidIndex(SlotIndex) || Slots[SlotIndex].IsEmpty())
+    {
+        return false;
+    }
+    FItemStack& S = Slots[SlotIndex];
+    if (!S.Item->IsUsable())
+    {
+        return false;
+    }
+    UHealthComponent* Health = GetOwner()->FindComponentByClass<UHealthComponent>();
+    if (!Health || Health->GetHealth() >= Health->GetMaxHealth())
+    {
+        return false;                 // don't waste a potion at full health
+    }
+    Health->Heal(S.Item->HealAmount);
+    if (--S.Count == 0) S.Item = nullptr;
+    OnInventoryChanged.Broadcast();
+    return true;
+}
+
+bool UInventoryComponent::DropSlot(int32 SlotIndex)
+{
+    if (!Slots.IsValidIndex(SlotIndex) || Slots[SlotIndex].IsEmpty() || !PickupClass)
+    {
+        return false;
+    }
+    const AActor* Owner = GetOwner();
+    const FVector Where = Owner->GetActorLocation() + Owner->GetActorForwardVector() * 120.f;
+
+    FActorSpawnParameters Params;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+    APickup* Dropped = GetWorld()->SpawnActorDeferred<APickup>(PickupClass, FTransform(Where));
+    if (!Dropped)
+    {
+        return false;
+    }
+    Dropped->Setup(Slots[SlotIndex].Item, Slots[SlotIndex].Count);
+    Dropped->FinishSpawning(FTransform(Where));
+
+    Slots[SlotIndex] = FItemStack();
+    OnInventoryChanged.Broadcast();
+    return true;
+}
+```
+</Code>
+
+The stacking rule in `AddItem` is the part people get wrong: **top up existing stacks first, then start new ones**, and return what didn't fit so the pickup can keep the rest. With potions stacking to 5, slot 1 at 3 and slot 2 full, adding 4 puts 2 in slot 1 and 2 in a new stack, exactly as in the figure.
+
+## <span class="sec-tag">Step 3</span>Pickups
+
+<Code file="Pickup.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Interactable.h"
+#include "Pickup.generated.h"
+
+class UItemData;
+
+UCLASS()
+class MYGAME_API APickup : public AActor, public IInteractable
+{
+    GENERATED_BODY()
+
+public:
+    APickup();
+
+    // Set the item before FinishSpawning when dropping from an inventory.
+    void Setup(UItemData* InItem, int32 InCount) { Item = InItem; Count = InCount; }
+
+    virtual void Interact_Implementation(APawn* By) override;
+    virtual FText GetInteractPrompt_Implementation(APawn* By) const override;
+
+protected:
+    virtual void OnConstruction(const FTransform& Transform) override;
+
+    UPROPERTY(VisibleAnywhere, Category = "Pickup") TObjectPtr<UStaticMeshComponent> Mesh;
+    UPROPERTY(EditAnywhere, Category = "Pickup") TObjectPtr<UItemData> Item;
+    UPROPERTY(EditAnywhere, Category = "Pickup", meta = (ClampMin = "1")) int32 Count = 1;
+};
+```
+</Code>
+
+<Code file="Pickup.cpp" on="Source/MyGame/Private">
+```cpp
+#include "Pickup.h"
+#include "ItemData.h"
+#include "InventoryComponent.h"
+#include "Components/StaticMeshComponent.h"
+
+APickup::APickup()
+{
+    PrimaryActorTick.bCanEverTick = false;
+    Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
+    SetRootComponent(Mesh);
+    Mesh->SetSimulatePhysics(true);
+    Mesh->SetCollisionProfileName(TEXT("PhysicsActor"));
+}
+
+// Show the item's mesh in the editor and when spawned, from the data asset.
+void APickup::OnConstruction(const FTransform& Transform)
+{
+    Super::OnConstruction(Transform);
+    if (Item && Item->WorldMesh)
+    {
+        Mesh->SetStaticMesh(Item->WorldMesh);
+    }
+}
+
+FText APickup::GetInteractPrompt_Implementation(APawn* By) const
+{
+    if (!Item) return FText::GetEmpty();
+    return Count > 1
+        ? FText::Format(NSLOCTEXT("Pickup", "TakeN", "Pick up {0} ×{1}"), Item->DisplayName, FText::AsNumber(Count))
+        : FText::Format(NSLOCTEXT("Pickup", "Take1", "Pick up {0}"), Item->DisplayName);
+}
+
+void APickup::Interact_Implementation(APawn* By)
+{
+    UInventoryComponent* Inventory = By ? By->FindComponentByClass<UInventoryComponent>() : nullptr;
+    if (!Inventory || !Item)
+    {
+        return;
+    }
+    Count = Inventory->AddItem(Item, Count);   // what's left over stays here
+    if (Count == 0)
+    {
+        Destroy();
+    }
+}
+```
+</Code>
+
+`OnConstruction` sets the mesh from the data asset, so placing a pickup and choosing **DA_Potion** immediately shows a potion in the editor. Picking up with a full inventory leaves the rest on the ground, and the prompt updates to the new count.
+
+## <span class="sec-tag">Step 4</span>The interactor
+
+<Code file="InteractorComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "InteractorComponent.generated.h"
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnFocusChanged, AActor*, NewFocus, FText, Prompt);
+
+// Put on the player pawn. Finds the Interactable in front of the camera.
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UInteractorComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(BlueprintCallable, Category = "Interaction")
+    void InteractWithFocus();
+
+    UPROPERTY(BlueprintAssignable, Category = "Interaction")
+    FOnFocusChanged OnFocusChanged;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Interaction", meta = (Units = "cm"))
+    float Reach = 250.f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Interaction", meta = (Units = "s"))
+    float CheckInterval = 0.1f;
+
+private:
+    TWeakObjectPtr<AActor> Focus;
+    FText LastPrompt;
+    FTimerHandle CheckTimer;
+    void UpdateFocus();
+};
+```
+</Code>
+
+<Code file="InteractorComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "InteractorComponent.h"
+#include "Interactable.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/Controller.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
+
+void UInteractorComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    GetWorld()->GetTimerManager().SetTimer(CheckTimer, this, &UInteractorComponent::UpdateFocus, CheckInterval, true);
+}
+
+void UInteractorComponent::UpdateFocus()
+{
+    APawn* Pawn = Cast<APawn>(GetOwner());
+    AController* C = Pawn ? Pawn->GetController() : nullptr;
+    if (!C)
+    {
+        return;
+    }
+
+    FVector ViewLoc; FRotator ViewRot;
+    C->GetPlayerViewPoint(ViewLoc, ViewRot);
+
+    // In third person the camera is behind the pawn: start the reach from the pawn's distance.
+    const float Behind = FVector::Dist(ViewLoc, Pawn->GetActorLocation());
+    const FVector Start = ViewLoc;
+    const FVector End = ViewLoc + ViewRot.Vector() * (Behind + Reach);
+
+    FHitResult Hit;
+    FCollisionQueryParams Params(TEXT("Interact"), false, Pawn);
+    AActor* Found = nullptr;
+    if (GetWorld()->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_Visibility,
+                                         FCollisionShape::MakeSphere(12.f), Params))
+    {
+        AActor* A = Hit.GetActor();
+        if (A && A->Implements<UInteractable>())
+        {
+            Found = A;
+        }
+    }
+
+    const FText Prompt = Found ? IInteractable::Execute_GetInteractPrompt(Found, Pawn) : FText::GetEmpty();
+    if (Found != Focus.Get() || !Prompt.EqualTo(LastPrompt))
+    {
+        Focus = Found;
+        LastPrompt = Prompt;
+        OnFocusChanged.Broadcast(Found, Prompt);
+    }
+}
+
+void UInteractorComponent::InteractWithFocus()
+{
+    AActor* Target = Focus.Get();
+    if (Target && !LastPrompt.IsEmpty())
+    {
+        IInteractable::Execute_Interact(Target, Cast<APawn>(GetOwner()));
+        UpdateFocus();   // refresh the prompt straight away (the pickup may be gone)
+    }
+}
+```
+</Code>
+
+Design choices worth noticing:
+
+- A **sphere sweep** of radius 12 cm is more forgiving than a thin line: small items are easier to target.
+- It checks **ten times a second**, not every frame, and only broadcasts when the focus or prompt **changes**, so the UI isn't redrawn constantly.
+- `Focus` is a **weak pointer**: the pickup may be destroyed (by someone else) between checks.
+- An **empty prompt** means "not interactable right now", so a locked door can return empty and show nothing, or "Locked" to explain.
+
+## <span class="sec-tag">Step 5</span>Put it together
+
+<Steps title="Items, pickups, player">
+
+1. Build with the editor closed. Right-click in the Content Browser > **Miscellaneous > Data Asset** > **ItemData**: make `DA_Potion` (Max Stack 5, Heal 40, a bottle mesh), `DA_Key` (stack 1) and `DA_Arrow` (stack 99).
+2. Make `BP_Pickup` from `Pickup`. Place a few: pick the **Item** and **Count** on each. The mesh appears.
+3. Add **Inventory** (Pickup Class `BP_Pickup`) and **Interactor** components to your player character.
+4. Add `IA_Interact` (E, gamepad face left) → **Interact With Focus**; `IA_UseItem` (1) → **Use Slot 0**; `IA_Drop` (G) → **Drop Slot 0**.
+5. Bind **On Focus Changed** to show the prompt for now:
+
+</Steps>
+
+<BP name="BP_Hero" graph="Event Graph" rows={[
+  ['ev:On Focus Changed (Interactor)|New Focus|Prompt', 'flow:Branch|Prompt is empty?', 'fn:Print String|Text: E  {Prompt}|Key: Prompt|Duration: 60'],
+  ['ev:On Inventory Changed (Inventory)', 'pure:Get Slots', 'flow:For Each Loop', 'fn:Print String|{Item Display Name} ×{Count}|Duration: 2'],
+]} note="Sheet 7 replaces these Print Strings with a prompt widget and an inventory grid that read the same events." />
+
+A door can join in without touching the interactor: open your door Blueprint from Sheet 2, **Class Settings > Interfaces > Add > Interactable**, and implement **Interact** (toggle) and **Get Interact Prompt** ("Open" or "Close"). The same E key now works on doors.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| No prompt for anything | Trace hits your own capsule, or reach too short in third person | Ignore the pawn; add the camera-to-pawn distance |
+| Prompt flickers on and off | Broadcasting every check | Only broadcast on change |
+| Blueprint door ignored | Called the C++ method directly | Use `Implements<UInteractable>()` and `Execute_` |
+| Picked up 10 arrows but got 0 | Inventory slot count 0, or `SetNum` never ran | Call `Slots.SetNum` in BeginPlay |
+| Dropped pickup shows no mesh | `OnConstruction` ran before `Setup` | Spawn deferred, call `Setup`, then `FinishSpawning` |
+| Items vanish when the level changes | Inventory is on the pawn | Fine for one level; lesson 4-8 saves it, or keep it on the Player State |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why describe items as data assets instead of Blueprint actor classes?', o:['They\'re faster to draw','An item type is data (name, stack, effect); one asset per item, no actor needed until it\'s in the world','Data assets can tick','Blueprints can\'t hold text'], a:1, w:'Inventories hold item types; actors are only for items lying in the world.'},
+  {q:'Adding items: what does AddItem do first?', o:['Fill empty slots','Top up existing stacks of the same item','Drop extras','Sort the inventory'], a:1, w:'Top up stacks, then start new ones, then return what didn\'t fit.'},
+  {q:'Why is the interactor\'s Focus a TWeakObjectPtr?', o:['It\'s faster','The focused actor may be destroyed between checks','The GC requires it','For multiplayer'], a:1, w:'A weak pointer gives null instead of dangling.'},
+  {q:'Why SpawnActorDeferred when dropping a pickup?', o:['To make it invisible','So Setup sets the item before OnConstruction and BeginPlay run','To save memory','Pickups can\'t be spawned normally'], a:1, w:'Deferred spawning lets you configure before construction finishes.'},
+  {q:'A Blueprint door implements Interactable. What must the interactor call?', o:['Cast<IInteractable>(Door)->Interact()','IInteractable::Execute_Interact(Door, Pawn)','Door->Interact_Implementation()','Nothing: it\'s automatic'], a:1, w:'Execute_ finds Blueprint implementations.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A locked door
+
+Make a door that needs `DA_Key` in the player's inventory: the prompt says "Locked" without one, "Unlock" with one, and unlocking uses up the key.
+
+<details>
+<summary>Show a solution</summary>
+
+In the door's **Get Interact Prompt**: get **By > Inventory**, call **Count Of (DA_Key)**. If 0 and still locked, return "Locked"; if locked and the count is 1 or more, "Unlock"; if unlocked, "Open" or "Close".
+
+In **Interact**: if locked and the key count is above 0, **Remove Item (DA_Key, 1)**, set Locked false, play a click. Otherwise toggle open as before. "Locked" is a non-empty prompt, so the player sees it and pressing E does nothing harmful; your Interact just returns.
+</details>
+
+### 2. A chest
+
+A chest has its own inventory. Interacting moves everything it holds into the player's inventory, leaving what doesn't fit.
+
+<details>
+<summary>Show a solution</summary>
+
+`BP_Chest`: a mesh, an **Inventory** component with a few slots filled in a **Starting Items** array (add an `EditAnywhere TArray<FItemStack> StartingItems` to the component and add them in BeginPlay), and the **Interactable** interface.
+
+**Interact**: for each slot of the chest's inventory that isn't empty, call the player's **Add Item** with its item and count; it returns the leftover. **Remove Item** from the chest by (count − leftover). Prompt: "Open chest" if it holds anything, else "Empty". Because both use the same component, one function moves items between any two inventories: shops and stash boxes are the same code.
+</details>
+
+### 3. Sort the inventory
+
+Add `SortSlots()` that merges partial stacks of the same item and puts items in name order, with empty slots last.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+void UInventoryComponent::SortSlots()
+{
+    TMap<UItemData*, int32> Totals;
+    for (const FItemStack& S : Slots)
+        if (!S.IsEmpty()) Totals.FindOrAdd(S.Item) += S.Count;
+
+    TArray<UItemData*> Items;
+    Totals.GetKeys(Items);
+    Items.Sort([](const UItemData& A, const UItemData& B)
+               { return A.DisplayName.CompareTo(B.DisplayName) < 0; });
+
+    for (FItemStack& S : Slots) S = FItemStack();
+    for (UItemData* Item : Items) AddItem(Item, Totals[Item]);
+}
+```
+
+Counting totals first, clearing, then re-adding through `AddItem` reuses the stacking rules. `TArray<T*>::Sort` passes *references* to the pointed-to objects, which is why the lambda takes `const UItemData&`. `FText::CompareTo` sorts in the player's language, which is right for display order. If the totals no longer fit (they always will, since merging only frees slots), `AddItem` would return the leftover.
+</details>

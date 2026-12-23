@@ -361,6 +361,7 @@ public:
     FGameplayEffectSpecHandle MakeOutgoingGameplayEffectSpec(TSubclassOf<UGameplayEffect> C, float Level = 1.f) const; FActiveGameplayEffectHandle ApplyGameplayEffectSpecToOwner(const FGameplayAbilitySpecHandle H, const FGameplayAbilityActorInfo* I, const FGameplayAbilityActivationInfo A, const FGameplayEffectSpecHandle S) const;
     FGameplayAbilitySpecHandle GetCurrentAbilitySpecHandle() const; FGameplayAbilityActivationInfo GetCurrentActivationInfo() const; bool HasAuthority(const FGameplayAbilityActivationInfo* A) const; bool IsLocallyControlled() const;
     void K2_EndAbility(); void SetAssetTags(const FGameplayTagContainer& T);
+    const FGameplayAbilityActorInfo* GetCurrentActorInfo() const; const FGameplayAbilityActorInfo* CurrentActorInfo = nullptr; virtual void OnGiveAbility(const FGameplayAbilityActorInfo* I, const FGameplayAbilitySpec& S);
     FGameplayTagContainer AbilityTags, ActivationOwnedTags, ActivationBlockedTags, CancelAbilitiesWithTag, BlockAbilitiesWithTag; TSubclassOf<UGameplayEffect> CostGameplayEffectClass; TSubclassOf<UGameplayEffect> CooldownGameplayEffectClass;
     EGameplayAbilityInstancingPolicy::Type InstancingPolicy = EGameplayAbilityInstancingPolicy::InstancedPerActor; EGameplayAbilityNetExecutionPolicy::Type NetExecutionPolicy = EGameplayAbilityNetExecutionPolicy::LocalPredicted;
 };

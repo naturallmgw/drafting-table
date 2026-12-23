@@ -1,0 +1,365 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Projectiles and explosions"
+sheet: g
+module: g6
+meta: about 2½ hours · after lesson 4-5 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "Grenades, rockets, arrows and fireballs fly through the world before they hit. Unreal's Projectile Movement Component does the flying: speed, gravity, bouncing and even homing, with no physics simulation. You'll write one explosive projectile class that's a bouncing grenade with a fuse or a homing rocket depending on its settings, and an explosion that does falloff damage, pushes physics objects and shakes nearby cameras."
+video: Ol0j3rXM61E
+videoNote: "Grenades and explosions built step by step: throwing, a fuse, radial damage and effects. This lesson writes the projectile in C++ so the same class also makes a rocket, and adds physics impulses and camera shake."
+next:
+  href: lessons/interaction-inventory/
+  label: "Next: interaction, pickups and inventory"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Flight, then a blast
+
+<Fig name="g6-explosion" wide caption="Left: a grenade follows an arc set by its launch speed and gravity, bounces, and goes off when its fuse runs out. Right: radial damage with falloff. Inside the inner radius, full damage; between inner and outer, it drops toward the minimum; outside the outer radius, nothing." />
+
+| Kind | Best for | How it moves |
+|---|---|---|
+| **Hitscan** (lesson 4-5) | Rifles, pistols, lasers | Instant line trace |
+| **Projectile Movement Component** | Grenades, rockets, arrows, magic bolts | Moved by the component each frame, sweeping for hits; cheap and predictable |
+| **Simulated physics** | Things that tumble and stack: barrels, debris | Chaos physics; heavier, less predictable, harder in multiplayer |
+
+Most game projectiles use the component: it gives arcs, bounces and homing without the cost and randomness of full physics.
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity projectiles are usually a Rigidbody given a velocity. The Projectile Movement Component is closer to a kinematic mover with built-in gravity, bounce and homing; it sweeps the collision shape for hits rather than letting physics resolve them. `OnProjectileStop` and `OnProjectileBounce` are its version of `OnCollisionEnter`.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Projectile Movement settings
+
+| Setting | Grenade | Rocket | Arrow |
+|---|---|---|---|
+| **Initial Speed** | 1500 | 2500 | 4000 |
+| **Max Speed** | 1500 | 4000 | 4000 |
+| **Projectile Gravity Scale** | 1 | 0 | 0.4 |
+| **Should Bounce** | on | off | off |
+| **Bounciness** / **Friction** | 0.4 / 0.4 | | |
+| **Rotation Follows Velocity** | off (tumbles) | on | on (points along its arc) |
+| **Is Homing Projectile** | | on, Homing Acceleration 6000 | |
+
+The component moves the actor's **root**, so the root must be the collision shape (a sphere). Initial Speed is applied along the actor's forward vector when it spawns.
+
+## <span class="sec-tag">Step 2</span>One class, two weapons
+
+Add `"Niagara"` to `Build.cs` if it isn't there from lesson 4-5.
+
+<Code file="ExplosiveProjectile.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "ExplosiveProjectile.generated.h"
+
+class USphereComponent;
+class UProjectileMovementComponent;
+class URadialForceComponent;
+class UNiagaraSystem;
+class USoundBase;
+class UCameraShakeBase;
+class UDamageType;
+
+UCLASS()
+class MYGAME_API AExplosiveProjectile : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    AExplosiveProjectile();
+
+    // For homing rockets: set before or right after spawning.
+    UFUNCTION(BlueprintCallable, Category = "Explosive")
+    void SetHomingTarget(USceneComponent* Target);
+
+    UFUNCTION(BlueprintCallable, Category = "Explosive")
+    void Explode();
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere, Category = "Explosive") TObjectPtr<USphereComponent> Collision;
+    UPROPERTY(VisibleAnywhere, Category = "Explosive") TObjectPtr<UStaticMeshComponent> Mesh;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Explosive") TObjectPtr<UProjectileMovementComponent> Movement;
+    UPROPERTY(VisibleAnywhere, Category = "Explosive") TObjectPtr<URadialForceComponent> Blast;
+
+    // Explode when hitting something (rocket) or only when the fuse runs out (grenade).
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive") bool bExplodeOnImpact = false;
+    // Seconds until it goes off by itself; 0 = no fuse.
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive", meta = (Units = "s")) float Fuse = 3.f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive|Damage") float BaseDamage = 120.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive|Damage") float MinimumDamage = 10.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive|Damage", meta = (Units = "cm")) float InnerRadius = 150.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive|Damage", meta = (Units = "cm")) float OuterRadius = 500.f;
+    // 1 = straight line between inner and outer; 2 = drops off faster.
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive|Damage") float DamageFalloff = 1.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive|Damage") TSubclassOf<UDamageType> DamageType;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive|Effects") TObjectPtr<UNiagaraSystem> ExplosionEffect;
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive|Effects") TObjectPtr<USoundBase> ExplosionSound;
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive|Effects") TObjectPtr<USoundBase> BounceSound;
+    UPROPERTY(EditDefaultsOnly, Category = "Explosive|Effects") TSubclassOf<UCameraShakeBase> Shake;
+
+private:
+    bool bExploded = false;
+    FTimerHandle FuseTimer;
+
+    UFUNCTION() void HandleStop(const FHitResult& Hit);
+    UFUNCTION() void HandleBounce(const FHitResult& Hit, const FVector& ImpactVelocity);
+};
+```
+</Code>
+
+<Code file="ExplosiveProjectile.cpp" on="Source/MyGame/Private">
+```cpp
+#include "ExplosiveProjectile.h"
+#include "Components/SphereComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "GameFramework/ProjectileMovementComponent.h"
+#include "PhysicsEngine/RadialForceComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "NiagaraFunctionLibrary.h"
+#include "TimerManager.h"
+
+AExplosiveProjectile::AExplosiveProjectile()
+{
+    PrimaryActorTick.bCanEverTick = false;
+
+    Collision = CreateDefaultSubobject<USphereComponent>(TEXT("Collision"));
+    Collision->SetSphereRadius(10.f);
+    Collision->SetCollisionProfileName(TEXT("Projectile"));
+    SetRootComponent(Collision);
+
+    Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
+    Mesh->SetupAttachment(Collision);
+    Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+    Movement = CreateDefaultSubobject<UProjectileMovementComponent>(TEXT("Movement"));
+    Movement->InitialSpeed = 1500.f;
+    Movement->MaxSpeed = 1500.f;
+    Movement->bShouldBounce = true;
+    Movement->Bounciness = 0.4f;
+    Movement->Friction = 0.4f;
+
+    Blast = CreateDefaultSubobject<URadialForceComponent>(TEXT("Blast"));
+    Blast->SetupAttachment(Collision);
+    Blast->Radius = 500.f;
+    Blast->ImpulseStrength = 1500.f;
+    Blast->bImpulseVelChange = true;   // same push for light and heavy objects
+
+    InitialLifeSpan = 10.f;            // safety net: never fly forever
+}
+
+void AExplosiveProjectile::BeginPlay()
+{
+    Super::BeginPlay();
+
+    // Don't hit whoever fired us in the first moments.
+    if (AActor* Shooter = GetInstigator())
+    {
+        Collision->IgnoreActorWhenMoving(Shooter, true);
+    }
+
+    Movement->OnProjectileStop.AddDynamic(this, &AExplosiveProjectile::HandleStop);
+    Movement->OnProjectileBounce.AddDynamic(this, &AExplosiveProjectile::HandleBounce);
+
+    if (Fuse > 0.f)
+    {
+        GetWorldTimerManager().SetTimer(FuseTimer, this, &AExplosiveProjectile::Explode, Fuse, false);
+    }
+}
+
+void AExplosiveProjectile::SetHomingTarget(USceneComponent* Target)
+{
+    Movement->HomingTargetComponent = Target;
+    Movement->bIsHomingProjectile = Target != nullptr;
+}
+
+void AExplosiveProjectile::HandleBounce(const FHitResult& Hit, const FVector& ImpactVelocity)
+{
+    if (bExplodeOnImpact)
+    {
+        Explode();
+        return;
+    }
+    if (ImpactVelocity.Size() > 200.f)
+    {
+        UGameplayStatics::PlaySoundAtLocation(this, BounceSound, Hit.ImpactPoint);
+    }
+}
+
+void AExplosiveProjectile::HandleStop(const FHitResult& Hit)
+{
+    if (bExplodeOnImpact)
+    {
+        Explode();
+    }
+    // A grenade that comes to rest just waits for its fuse.
+}
+
+void AExplosiveProjectile::Explode()
+{
+    if (bExploded)
+    {
+        return;
+    }
+    bExploded = true;
+    GetWorldTimerManager().ClearTimer(FuseTimer);
+
+    const FVector Origin = GetActorLocation();
+    TArray<AActor*> Ignore;   // empty: the shooter can hurt themselves, as in most games
+
+    UGameplayStatics::ApplyRadialDamageWithFalloff(this, BaseDamage, MinimumDamage, Origin,
+        InnerRadius, OuterRadius, DamageFalloff, DamageType, Ignore, this, GetInstigatorController(), ECC_Visibility);
+
+    Blast->Radius = OuterRadius;
+    Blast->FireImpulse();                 // push physics objects away
+
+    UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, ExplosionEffect, Origin);
+    UGameplayStatics::PlaySoundAtLocation(this, ExplosionSound, Origin);
+    UGameplayStatics::PlayWorldCameraShake(this, Shake, Origin, InnerRadius, OuterRadius * 2.f);
+
+    Destroy();
+}
+```
+</Code>
+
+How it works:
+
+- **Grenade vs rocket** is just settings: bounce and a fuse, or `bExplodeOnImpact` with gravity 0 and homing. One class, many Blueprint children.
+- **`OnProjectileBounce`** fires on each bounce, **`OnProjectileStop`** when it stops (hits something with bounce off, or comes to rest). Both are dynamic delegates, so the handlers are `UFUNCTION()`s.
+- **`IgnoreActorWhenMoving`** stops a rocket exploding inside the player who fired it.
+- **Radial damage** traces from the explosion to each target on `ECC_Visibility`: a wall between you and the grenade protects you. Pass a different channel to change what counts as cover.
+- **`URadialForceComponent::FireImpulse`** pushes every simulating physics body in range, away from the centre. `bImpulseVelChange` gives light and heavy things the same push; turn it off for realistic mass.
+- **`PlayWorldCameraShake`** shakes every player's camera near the blast, stronger closer in.
+- **`bExploded`** guards against exploding twice (fuse and impact in the same frame).
+
+<Callout kind="core" title="Instigator">
+Spawn projectiles with `Params.Instigator` set to the firing pawn. `GetInstigatorController()` then gives the controller for kill credit (lesson 4-4), and `GetInstigator()` the pawn to ignore. Forgetting it is why "I blew someone up and got no points" happens.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>A launcher
+
+The launcher can be very small: spawn at the muzzle, aimed where the camera looks.
+
+<Code file="LauncherSpawn.cpp" on="for reading: a function on any weapon or character" check="skip">
+```cpp
+void AMyCharacter::FireLauncher()
+{
+    FVector ViewLoc; FRotator ViewRot;
+    GetController()->GetPlayerViewPoint(ViewLoc, ViewRot);
+
+    const FVector Muzzle = WeaponMesh->GetSocketLocation(TEXT("Muzzle"));
+    // Aim a little above the crosshair so the arc lands where you look at mid range.
+    const FRotator Launch = (ViewRot + FRotator(6.f, 0.f, 0.f));
+
+    FActorSpawnParameters Params;
+    Params.Owner = this;
+    Params.Instigator = this;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    GetWorld()->SpawnActor<AExplosiveProjectile>(ProjectileClass, Muzzle, Launch, Params);
+}
+```
+</Code>
+
+<Steps title="Grenades and rockets">
+
+1. Build with the editor closed. Make `BP_Grenade` from `ExplosiveProjectile`: a small sphere mesh, the defaults as they are (bounce, 3 s fuse).
+2. Make `BP_Rocket`: a cylinder mesh; **Movement**: Initial Speed 2500, Max 4000, Gravity Scale 0, Should Bounce off, Rotation Follows Velocity on; **Explode On Impact** on, **Fuse** 0.
+3. Pick a **Niagara** explosion (the Starter Content or a free pack has one), a sound, and a camera shake asset (lesson 4-3).
+4. Add a fire input to your character that spawns `BP_Grenade` (or `BP_Rocket`) like the code above, or with **Spawn Actor from Class** in Blueprints, with **Instigator** set to self.
+5. Scatter physics cubes and a few target dummies with health (lesson 4-4). Fire.
+
+</Steps>
+
+## <span class="sec-tag">Step 4</span>Homing on a target
+
+<BP name="BP_RocketLauncher" graph="Event Graph" rows={[
+  ['ev:Fire Rocket', 'fn:Spawn Actor from Class|Class: BP_Rocket|Instigator: Owner', 'fn:Line Trace By Channel|From camera, 5000 cm', 'fn:Set Homing Target|Target: Hit Component'],
+]} note="Trace from the camera when firing; if it hits something, the rocket homes on that component. <b>Homing Acceleration</b> decides how sharply it can turn." />
+
+Homing rockets that can't miss aren't fun. Keep **Homing Acceleration Magnitude** low enough that a target can dodge by moving sideways, and give rockets a short fuse so a miss doesn't circle forever.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Projectile falls straight down | Root isn't the collision, or Initial Speed 0 | Make the sphere the root; set Initial Speed |
+| Explodes in your face | Hits the shooter at spawn | `IgnoreActorWhenMoving(Instigator)`; spawn at the muzzle, not inside the capsule |
+| No damage through an open doorway | Radial damage blocked by a small mesh | Check what blocks Visibility; pass a different channel |
+| Physics objects don't move | Not simulating physics, or the force component's radius is 0 | Tick Simulate Physics; set the radius before `FireImpulse` |
+| Rockets fly sideways | Rotation Follows Velocity off, or mesh not pointing along X | Turn it on; rotate the mesh |
+| No kill credit | Instigator not set when spawning | Set `Params.Instigator` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does the Projectile Movement Component move?', o:['Every component','The actor\'s root component','Only the mesh','Physics bodies'], a:1, w:'It moves the updated component, normally the root collision shape.'},
+  {q:'A grenade with Should Bounce on comes to rest. Which event fires?', o:['OnProjectileBounce','OnProjectileStop','OnDestroyed','None'], a:1, w:'Stop fires when it stops moving, after its last bounce.'},
+  {q:'With ApplyRadialDamageWithFalloff, what happens inside the inner radius?', o:['No damage','Full base damage','Minimum damage','Random damage'], a:1, w:'Full damage inside inner; it falls off toward the minimum at the outer radius.'},
+  {q:'Why is a wall between you and a grenade protective?', o:['Walls absorb all damage','Radial damage traces to each target on a channel (Visibility by default)','The grenade bounces away','It isn\'t'], a:1, w:'Only targets with a clear line on the prevention channel take damage.'},
+  {q:'Why set Instigator when spawning the projectile?', o:['For the mesh','So the explosion credits the right controller and can ignore the shooter','For homing','It sets the speed'], a:1, w:'Instigator links the damage back to who fired it.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Show the throw arc
+
+Draw the path a grenade would take while the throw button is held.
+
+<details>
+<summary>Show a solution</summary>
+
+Unreal can predict it for you:
+
+```cpp
+FPredictProjectilePathParams P(10.f, Muzzle, LaunchRotation.Vector() * 1500.f, 3.f);   // radius, start, velocity, max time
+P.bTraceWithCollision = true;
+P.ActorsToIgnore.Add(this);
+P.DrawDebugType = EDrawDebugTrace::ForOneFrame;   // draws the arc for testing
+FPredictProjectilePathResult Result;
+UGameplayStatics::PredictProjectilePath(this, P, Result);
+```
+
+Call it every frame while aiming. For a nicer look, feed `Result.PathData` points into a spline mesh or a Niagara ribbon instead of debug lines, and put a decal ring at `Result.HitResult.ImpactPoint`. Blueprints have **Predict Projectile Path By TraceChannel** with the same inputs.
+</details>
+
+### 2. Cook the grenade
+
+Holding the throw button should start the fuse in your hand, so a grenade thrown late explodes sooner.
+
+<details>
+<summary>Show a solution</summary>
+
+Record the time the button was pressed. On release, spawn the grenade **deferred** so you can set its fuse before BeginPlay starts the timer (lesson 3-3):
+
+```cpp
+const float Held = GetWorld()->GetTimeSeconds() - PressTime;
+AExplosiveProjectile* G = GetWorld()->SpawnActorDeferred<AExplosiveProjectile>(GrenadeClass, SpawnTransform, this, this);
+G->SetFuse(FMath::Max(0.1f, 3.f - Held));     // add a small public setter
+G->FinishSpawning(SpawnTransform);
+```
+
+If `Held` passes 3 seconds before release, explode in the hand: spawn it at your position with fuse 0.1. Players love that risk.
+</details>
+
+### 3. Chain reactions
+
+Explosive barrels should go off when caught in a blast, after a short random delay. Which class and which event?
+
+<details>
+<summary>Show a solution</summary>
+
+Make `BP_ExplosiveBarrel` from `ExplosiveProjectile` (or a small subclass): **Movement** inactive (untick Auto Activate), no fuse, a barrel mesh. Add a **Health** component (lesson 4-4) with Max Health 1. On **On Died**, set a timer for a random 0.1 to 0.4 seconds that calls **Explode**.
+
+Each blast damages nearby barrels, which die and explode a moment later: a chain. The random delay makes it ripple instead of all going off in one frame, and `bExploded` stops a barrel exploding twice when two blasts reach it.
+</details>

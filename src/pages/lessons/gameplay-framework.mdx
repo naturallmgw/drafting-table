@@ -1,0 +1,441 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "GameMode, PlayerController, Pawn and friends"
+sheet: g
+module: g1
+meta: about 2 hours · after Sheet 3 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Every Unreal game, from a puzzle to a battle royale, is built on the same handful of classes: the Game Mode sets the rules, the Game State shares them, the Player Controller is the player's will, the Pawn is their body, the Player State is their scorecard, and the Game Instance outlives every level. You'll learn what each one is for and where your code belongs, then build a small arena with a score, a round timer and a player who respawns."
+video: dxgGpPTcF4k
+videoNote: "A walk-through of the Game Mode and Game State in both C++ and Blueprints, and how they differ. This lesson covers the rest of the framework around them and builds a round-based arena on top."
+next:
+  href: lessons/third-person-character/
+  label: "Next: a third-person character in C++"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Seven classes, one game
+
+<Fig name="g1-framework" wide caption="The <b>Game Mode</b> exists only on the server (in single player, that's your own machine). It spawns each player's <b>Controller</b>, which possesses a <b>Pawn</b>. The <b>Game State</b> and one <b>Player State</b> per player hold what everybody needs to see. The <b>Game Instance</b> lives from launch to quit." />
+
+| Class | Is | Put here | Don't put here |
+|---|---|---|---|
+| **GameModeBase** | The referee | Rules: who spawns where, scoring, when the round ends, what class each player gets | Anything a client must read: in multiplayer it doesn't exist on clients |
+| **GameStateBase** | The scoreboard on the wall | Match-wide state everyone sees: time left, team scores, round number | Rules (they belong to the referee) |
+| **PlayerController** | The player's will | Input that isn't about the body (pause, open map), camera control, creating UI | The body's movement and health: the pawn changes, the controller doesn't |
+| **PlayerState** | The player's scorecard | Name, score, kills, team: anything about the *player* that others see | Things about the body |
+| **Pawn / Character** | The body | Movement, health, weapons in hand, animation | Score: it dies and is replaced |
+| **HUD** | The old screen-drawing class | Today mostly a place to create UMG widgets | |
+| **GameInstance** | The program | Settings, the current save slot, things that cross levels (or a subsystem on it, lesson 3-8) | Per-level state |
+
+The question to ask about any variable is: **"if the pawn dies and respawns, should this survive?"** Score: yes, so it's on the Player State. Ammo in the current gun: no, so it's on the pawn or its weapon.
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity has no built-in version of this: you'd write a GameManager singleton, a PlayerInput script and a ScoreKeeper yourself, and decide where each lives. Unreal gives every game the same skeleton. It feels heavy for a tiny project, but it's why multiplayer in Sheet 9 is an extension rather than a rewrite.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Who picks the classes
+
+The Game Mode names the other classes. Set them in its defaults, then tell the level which Game Mode to use:
+
+- **Project Settings > Project > Maps & Modes > Default GameMode** applies to every level.
+- **World Settings > GameMode Override** (Window > World Settings) overrides it for one level, so a menu level and a gameplay level can have different rules.
+
+| Game Mode default | What it picks |
+|---|---|
+| **Default Pawn Class** | The body spawned for each player |
+| **Player Controller Class** | |
+| **Player State Class** | |
+| **Game State Class** | |
+| **HUD Class** | |
+
+Press Play with **Default Pawn Class** set and the Game Mode spawns that pawn at a **Player Start** actor and has the controller possess it. That's why lesson 1-6's drone needed **Auto Possess Player**: there, nothing else spawned a pawn for you.
+
+<Callout kind="warn" title="GameModeBase or GameMode?">
+`AGameModeBase` is the simple version. `AGameMode` adds a **match state** machine (waiting to start, in progress, ended) built for multiplayer shooters, and pairs with `AGameState`. Start with the `Base` classes; switch if you want the match states. Mixing them (a `GameMode` with a `GameStateBase`) logs errors and breaks.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Getting at them from anywhere
+
+<Code file="Getters.cpp" on="for reading" check="skip">
+```cpp
+// From any actor in the world:
+AArenaGameMode*  Mode  = GetWorld()->GetAuthGameMode<AArenaGameMode>();   // null on clients
+AArenaGameState* State = GetWorld()->GetGameState<AArenaGameState>();
+APlayerController* PC  = UGameplayStatics::GetPlayerController(this, 0);  // first local player
+
+// From a pawn:
+AArenaPlayerState* PS  = GetPlayerState<AArenaPlayerState>();
+AController* C         = GetController();
+```
+</Code>
+
+Blueprints have **Get Game Mode**, **Get Game State**, **Get Player Controller** and **Get Player State**, each followed by a **Cast To** your class.
+
+## <span class="sec-tag">Step 3</span>The arena's classes
+
+Four C++ classes. Make each with **Tools > New C++ Class**, picking the parent named in its header: **Game Mode Base**, **Game State Base**, **Player State**, and later a character from lesson 4-2 (any pawn works for now).
+
+<Code file="ArenaGameState.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/GameStateBase.h"
+#include "ArenaGameState.generated.h"
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnRoundTick, int32, SecondsLeft);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnRoundOver);
+
+// What everyone can see about the match. Sheet 9 makes these replicate.
+UCLASS()
+class MYGAME_API AArenaGameState : public AGameStateBase
+{
+    GENERATED_BODY()
+
+public:
+    UPROPERTY(BlueprintReadOnly, Category = "Arena")
+    int32 SecondsLeft = 0;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Arena")
+    bool bRoundOver = false;
+
+    UPROPERTY(BlueprintAssignable, Category = "Arena")
+    FOnRoundTick OnRoundTick;
+
+    UPROPERTY(BlueprintAssignable, Category = "Arena")
+    FOnRoundOver OnRoundOver;
+};
+```
+</Code>
+
+<Code file="ArenaPlayerState.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/PlayerState.h"
+#include "ArenaPlayerState.generated.h"
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnStatsChanged, int32, Kills, int32, Deaths);
+
+// One per player. Survives the pawn dying.
+UCLASS()
+class MYGAME_API AArenaPlayerState : public APlayerState
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(BlueprintPure, Category = "Arena")
+    int32 GetKills() const { return Kills; }
+
+    UFUNCTION(BlueprintPure, Category = "Arena")
+    int32 GetDeaths() const { return Deaths; }
+
+    void AddKill()  { ++Kills;  SetScore(GetScore() + 100.f); OnStatsChanged.Broadcast(Kills, Deaths); }
+    void AddDeath() { ++Deaths; OnStatsChanged.Broadcast(Kills, Deaths); }
+
+    UPROPERTY(BlueprintAssignable, Category = "Arena")
+    FOnStatsChanged OnStatsChanged;
+
+private:
+    int32 Kills = 0;
+    int32 Deaths = 0;
+};
+```
+</Code>
+
+<Code file="ArenaGameMode.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/GameModeBase.h"
+#include "ArenaGameMode.generated.h"
+
+UCLASS()
+class MYGAME_API AArenaGameMode : public AGameModeBase
+{
+    GENERATED_BODY()
+
+public:
+    AArenaGameMode();
+
+    // Call when a pawn dies. Killer may be null (fell off the map, for example).
+    UFUNCTION(BlueprintCallable, Category = "Arena")
+    void PawnKilled(APawn* Victim, AController* Killer);
+
+protected:
+    virtual void StartPlay() override;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Arena", meta = (ClampMin = "10", Units = "s"))
+    int32 RoundSeconds = 120;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Arena", meta = (ClampMin = "0", Units = "s"))
+    float RespawnDelay = 3.f;
+
+    // First to this many kills wins early. 0 = only the timer ends the round.
+    UPROPERTY(EditDefaultsOnly, Category = "Arena", meta = (ClampMin = "0"))
+    int32 KillsToWin = 10;
+
+private:
+    FTimerHandle RoundTimer;
+    void TickRound();
+    void EndRound();
+    void Respawn(AController* Controller);
+};
+```
+</Code>
+
+<Code file="ArenaGameMode.cpp" on="Source/MyGame/Private">
+```cpp
+#include "ArenaGameMode.h"
+#include "ArenaGameState.h"
+#include "ArenaPlayerState.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/Pawn.h"
+#include "TimerManager.h"
+#include "Engine/World.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogArena, Log, All);
+
+AArenaGameMode::AArenaGameMode()
+{
+    // Name the classes this game mode uses. A Blueprint child can swap any of them.
+    GameStateClass = AArenaGameState::StaticClass();
+    PlayerStateClass = AArenaPlayerState::StaticClass();
+}
+
+void AArenaGameMode::StartPlay()
+{
+    Super::StartPlay();   // spawns players, calls BeginPlay on the world
+
+    if (AArenaGameState* State = GetGameState<AArenaGameState>())
+    {
+        State->SecondsLeft = RoundSeconds;
+        State->bRoundOver = false;
+    }
+    GetWorldTimerManager().SetTimer(RoundTimer, this, &AArenaGameMode::TickRound, 1.f, true);
+}
+
+void AArenaGameMode::TickRound()
+{
+    AArenaGameState* State = GetGameState<AArenaGameState>();
+    if (!State || State->bRoundOver)
+    {
+        return;
+    }
+    State->SecondsLeft = FMath::Max(0, State->SecondsLeft - 1);
+    State->OnRoundTick.Broadcast(State->SecondsLeft);
+    if (State->SecondsLeft == 0)
+    {
+        EndRound();
+    }
+}
+
+void AArenaGameMode::PawnKilled(APawn* Victim, AController* Killer)
+{
+    if (!Victim)
+    {
+        return;
+    }
+    AController* VictimController = Victim->GetController();
+
+    if (AArenaPlayerState* VictimState = Victim->GetPlayerState<AArenaPlayerState>())
+    {
+        VictimState->AddDeath();
+    }
+    if (Killer && Killer != VictimController)
+    {
+        if (AArenaPlayerState* KillerState = Killer->GetPlayerState<AArenaPlayerState>())
+        {
+            KillerState->AddKill();
+            if (KillsToWin > 0 && KillerState->GetKills() >= KillsToWin)
+            {
+                EndRound();
+            }
+        }
+    }
+
+    if (VictimController)
+    {
+        VictimController->UnPossess();
+        Victim->SetLifeSpan(5.f);   // leave the body for a moment, then remove it
+
+        FTimerHandle Handle;
+        FTimerDelegate Delegate = FTimerDelegate::CreateUObject(this, &AArenaGameMode::Respawn, VictimController);
+        GetWorldTimerManager().SetTimer(Handle, Delegate, RespawnDelay, false);
+    }
+}
+
+void AArenaGameMode::Respawn(AController* Controller)
+{
+    const AArenaGameState* State = GetGameState<AArenaGameState>();
+    if (IsValid(Controller) && State && !State->bRoundOver)
+    {
+        RestartPlayer(Controller);   // picks a Player Start, spawns the default pawn, possesses it
+    }
+}
+
+void AArenaGameMode::EndRound()
+{
+    AArenaGameState* State = GetGameState<AArenaGameState>();
+    if (!State || State->bRoundOver)
+    {
+        return;
+    }
+    State->bRoundOver = true;
+    GetWorldTimerManager().ClearTimer(RoundTimer);
+    State->OnRoundOver.Broadcast();
+
+    // Find the winner from everyone's Player State.
+    const AArenaPlayerState* Best = nullptr;
+    for (APlayerState* PS : State->PlayerArray)
+    {
+        const AArenaPlayerState* Arena = Cast<AArenaPlayerState>(PS);
+        if (Arena && (!Best || Arena->GetKills() > Best->GetKills()))
+        {
+            Best = Arena;
+        }
+    }
+    if (Best)
+    {
+        UE_LOG(LogArena, Log, TEXT("Round over. Winner: %s with %d kills"), *Best->GetPlayerName(), Best->GetKills());
+    }
+}
+```
+</Code>
+
+How the pieces cooperate:
+
+- The **Game Mode** runs the timer and the rules, and writes results into the Game State and Player States. Nothing else changes the score.
+- The **Game State** holds `SecondsLeft` so a HUD can read it (and, in Sheet 9, so clients can).
+- The **Player State** owns kills and deaths, so they survive respawns.
+- `PawnKilled` unpossesses the dead pawn and asks for a respawn later. The **controller** stays the same object the whole match; only its pawn changes.
+- `RestartPlayer` is the engine's own respawn: it calls `ChoosePlayerStart`, spawns `DefaultPawnClass` there and possesses it.
+- `FTimerDelegate::CreateUObject(this, &Respawn, VictimController)` binds a function *with an argument* to a timer: the controller is stored and passed when the timer fires.
+
+## <span class="sec-tag">Step 4</span>Set up the level
+
+<Steps title="Make it the level's rules">
+
+1. Build with the editor closed. Make `BP_ArenaGameMode` from `ArenaGameMode`. In its **Class Defaults**, set **Default Pawn Class** to your character or drone Blueprint, **Round Seconds** 90.
+2. Open your test level, **Window > World Settings**, and set **GameMode Override** to `BP_ArenaGameMode`. The **Selected GameMode** section below it shows each class it will use.
+3. Delete any pawn already placed in the level with **Auto Possess Player** set, so the Game Mode spawns one.
+4. Place two or three **Player Start** actors (Place Actors panel, Basic). Respawns pick among them.
+5. Play. You spawn at a Player Start. Open the console and type `showdebug` (press it again to cycle): it shows which pawn, controller and camera you have.
+
+</Steps>
+
+## <span class="sec-tag">Step 5</span>Kill, respawn and a scoreboard
+
+Until lesson 4-4 adds health, a kill zone will do. Make `BP_KillZone`: an actor with a big **Box Collision**.
+
+<BP name="BP_KillZone" graph="Event Graph" rows={[
+  ['ev:Event ActorBeginOverlap|Other Actor', 'fn:Cast To Pawn|Object: Other Actor', 'fn:Get Game Mode', 'fn:Cast To ArenaGameMode', 'fn:Pawn Killed|Victim: As Pawn|Killer: (none)'],
+]} note="A fall-off-the-world zone under the arena. Killer is empty: nobody gets credit." />
+
+And a minimal on-screen readout, until Sheet 7's widgets:
+
+<BP name="BP_ArenaHUD (Actor placed in the level)" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Get Game State', 'fn:Cast To ArenaGameState', 'fn:Bind Event to On Round Tick|Event: ShowTime'],
+  ['ev:Custom Event ShowTime|Seconds Left', 'fn:Print String|Text: Time left: {Seconds Left}|Key: Timer|Duration: 1.1'],
+]} note="A <b>Key</b> on Print String replaces the previous line instead of stacking a new one each second." />
+
+Jump into the kill zone: three seconds later you respawn at a Player Start. Your deaths go up on your Player State, and the timer keeps running throughout because it lives on the Game Mode, not on you.
+
+<Callout kind="unreal" title="Seeing the framework">
+In the **Outliner** while playing, look for `BP_ArenaGameMode`, `ArenaGameState`, `PlayerController` and `ArenaPlayerState` actors: they're real actors in the world, just invisible. Select the Player State and watch its values in **Details** while you die and respawn.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Spawned as a floating camera, not your character | **Default Pawn Class** not set, or the level overrides the game mode | Check World Settings > Selected GameMode |
+| Two characters, or the wrong one controlled | A placed pawn has **Auto Possess Player** | Remove it or set Auto Possess to Disabled |
+| `GetGameState<AArenaGameState>()` returns null | Game Mode's **Game State Class** is a different class, or GameMode/GameStateBase mixed | Set it in the constructor or defaults; keep both `Base` or both non-`Base` |
+| Score resets on death | Score stored on the pawn | Move it to the Player State |
+| Respawn never happens | Controller destroyed, or timer on the pawn that was destroyed | Keep timers on the Game Mode |
+| Spawns inside walls | Player Start badly placed (shows "BADsize") | Move it until the label clears |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Where should a player\'s kill count live?', o:['The Character','The Player State','The Game Mode','The HUD'], a:1, w:'It\'s about the player, must survive respawns, and (later) must be visible to others.'},
+  {q:'In a multiplayer game, which exists only on the server?', o:['Game State','Player State','Game Mode','Pawn'], a:2, w:'The Game Mode is the authority on rules; clients never have one.'},
+  {q:'What does RestartPlayer(Controller) do?', o:['Reloads the level','Picks a Player Start, spawns the default pawn and possesses it','Resets the score','Restarts the game instance'], a:1, w:'It\'s the engine\'s respawn routine.'},
+  {q:'Where do you choose a different Game Mode for just one level?', o:['Project Settings','World Settings > GameMode Override','The Player Start','The Level Blueprint'], a:1, w:'World Settings overrides the project default per level.'},
+  {q:'The round timer should keep running when the player dies. Put it on…', o:['The pawn','The Game Mode (writing to the Game State)','A widget','The player\'s weapon'], a:1, w:'The Game Mode runs the rules; the Game State shows the result.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Spawn at the furthest start
+
+Respawning next to the enemy who killed you is unfair. Override `ChoosePlayerStart` to pick the Player Start furthest from every other pawn.
+
+<details>
+<summary>Show a solution</summary>
+
+```cpp
+AActor* AArenaGameMode::ChoosePlayerStart_Implementation(AController* Player)
+{
+    AActor* Best = nullptr;
+    float BestDistance = -1.f;
+    for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It)
+    {
+        float Nearest = TNumericLimits<float>::Max();
+        for (TActorIterator<APawn> P(GetWorld()); P; ++P)
+        {
+            if (P->GetController() != Player)
+            {
+                Nearest = FMath::Min(Nearest, FVector::Dist(It->GetActorLocation(), P->GetActorLocation()));
+            }
+        }
+        if (Nearest > BestDistance) { BestDistance = Nearest; Best = *It; }
+    }
+    return Best ? Best : Super::ChoosePlayerStart_Implementation(Player);
+}
+```
+
+`ChoosePlayerStart` is a `BlueprintNativeEvent` on the real engine class, so you override its `_Implementation`. Declare it in the header with `virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;`. With a few starts and a few pawns, looping over both is cheap, and it runs only on respawn.
+</details>
+
+### 2. A sudden-death rule
+
+When time runs out with a tie for most kills, keep playing until someone scores. Where does this change go, and what does it look like?
+
+<details>
+<summary>Show a solution</summary>
+
+In the **Game Mode**, because it's a rule. In `TickRound`, instead of calling `EndRound` when time hits zero:
+
+```cpp
+if (State->SecondsLeft == 0)
+{
+    if (IsTied()) { bSuddenDeath = true; }   // keep going; the next kill decides
+    else          { EndRound(); }
+}
+```
+
+and in `PawnKilled`, after awarding the kill: `if (bSuddenDeath) EndRound();`. `IsTied` loops over `PlayerArray` like `EndRound` does and checks whether the top two kill counts are equal. Add a `bSuddenDeath` flag to the **Game State** too, so the HUD can show "Sudden death!".
+</details>
+
+### 3. Sort it out
+
+Where would you put: (a) the pause menu toggle; (b) the player's chosen character skin, kept across levels; (c) the player's current ammo; (d) "the bridge has collapsed", which every player must see; (e) mouse sensitivity?
+
+<details>
+<summary>Show a solution</summary>
+
+- (a) **Player Controller**: input that isn't about the body, and it must work while dead.
+- (b) **Game Instance** (or a game instance subsystem) for crossing levels, copied into the **Player State** in each match so others can see it.
+- (c) The **pawn**, or its weapon: it should reset on death.
+- (d) **Game State**: match-wide, visible to all.
+- (e) A **local player** setting: a local player subsystem or the game user settings, saved to disk. Not the Player State: it's private to this machine.
+</details>

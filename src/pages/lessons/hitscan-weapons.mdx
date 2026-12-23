@@ -1,0 +1,417 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "A hitscan gun with line traces"
+sheet: g
+module: g5
+meta: about 2½ hours · after lesson 4-4 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "Most shooters' rifles don't fire bullets that travel: they trace a line the instant you pull the trigger and hit whatever it touches first. You'll build a rifle that way: a custom trace channel, aiming from the camera but shooting from the muzzle, a fire rate that can't be cheated by clicking fast, spread that grows as you hold the trigger, a magazine with a reserve and a reload, and hit effects and bullet holes that depend on what you hit."
+video: pCNgV8STCN8
+videoNote: "A compact hitscan setup: tracing from the camera, applying damage and showing a hit. This lesson builds on the same idea with a reusable rifle class, surface-based impacts and proper fire-rate handling."
+next:
+  href: lessons/projectiles/
+  label: "Next: projectiles and explosions"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Two traces per shot
+
+<Fig name="g5-trace" wide caption="Trace 1 goes from the <b>camera</b> straight out, to find what's under the crosshair. Trace 2 goes from the <b>muzzle</b> to that point, to find what the bullet actually hits. If a low wall is between the gun and the target, trace 2 stops there, which is what a player standing behind cover expects." />
+
+Why not just one trace? From the camera alone, a third-person character could shoot over a wall its gun is pressed against. From the muzzle alone, bullets wouldn't land on the crosshair, because the gun is offset from the eye. Two traces fix both. In first person the camera and muzzle are close enough that many games use only the first.
+
+<Callout kind="unity" title="Coming from Unity?">
+A line trace is `Physics.Raycast`, and a trace channel is roughly a layer mask, defined per project. `ECC_Visibility` is the built-in "can I see it" channel; a custom **Weapon** channel lets glass block sight but not bullets, or a force field block bullets but not sight.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A Weapon trace channel and surface types
+
+<Steps title="Project settings">
+
+1. **Project Settings > Engine > Collision > Trace Channels > New Trace Channel**: name `Weapon`, default response **Block**. It becomes `ECC_GameTraceChannel1` in C++ (the first custom channel; check **Config/DefaultEngine.ini** if you've made others).
+2. Open a glass material's mesh or a collision preset for "bullet-proof glass" and set its **Weapon** response to **Block**, and for a chain-link fence to **Ignore**: bullets go through, you can't walk through.
+3. **Project Settings > Engine > Physics > Physical Surface**: name `SurfaceType1` **Metal**, `SurfaceType2` **Wood**, `SurfaceType3` **Flesh**, `SurfaceType4` **Concrete**.
+4. Make four **Physical Material** assets (`PM_Metal`, ...) and set each one's **Surface Type**. Assign them on your materials (**Phys Material** in the material's details) or on meshes.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>The rifle
+
+A standalone actor the character holds. It asks its owner's controller for the view point, so it works in first and third person alike. Add `"Niagara"` and `"PhysicsCore"` to the dependencies in `Build.cs` first: the rifle spawns Niagara effects and reads physical materials.
+
+<Code file="HitscanRifle.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Chaos/ChaosEngineInterface.h"
+#include "HitscanRifle.generated.h"
+
+class USkeletalMeshComponent;
+class UNiagaraSystem;
+class USoundBase;
+class UMaterialInterface;
+
+// What a hit on one kind of surface looks like.
+USTRUCT(BlueprintType)
+struct FImpactEffect
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere) TObjectPtr<UNiagaraSystem> Effect;
+    UPROPERTY(EditAnywhere) TObjectPtr<USoundBase> Sound;
+    UPROPERTY(EditAnywhere) TObjectPtr<UMaterialInterface> Decal;   // null: no bullet hole (e.g. flesh)
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnRifleAmmo, int32, InMagazine, int32, InReserve);
+
+UCLASS()
+class MYGAME_API AHitscanRifle : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    AHitscanRifle();
+
+    UFUNCTION(BlueprintCallable, Category = "Rifle") void PullTrigger();
+    UFUNCTION(BlueprintCallable, Category = "Rifle") void ReleaseTrigger();
+    UFUNCTION(BlueprintCallable, Category = "Rifle") void Reload();
+
+    UPROPERTY(BlueprintAssignable, Category = "Rifle") FOnRifleAmmo OnAmmoChanged;
+
+protected:
+    virtual void BeginPlay() override;
+    virtual void Tick(float DeltaSeconds) override;
+
+    UPROPERTY(VisibleAnywhere, Category = "Rifle") TObjectPtr<USkeletalMeshComponent> Mesh;
+
+    // Socket on the gun mesh where shots and the muzzle flash come from.
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle") FName MuzzleSocket = TEXT("Muzzle");
+
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Stats") float Damage = 22.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Stats", meta = (ClampMin = "1")) float RoundsPerMinute = 600.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Stats") bool bAutomatic = true;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Stats", meta = (Units = "cm")) float Range = 15000.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Stats") int32 MagazineSize = 30;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Stats") int32 StartingReserve = 90;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Stats", meta = (Units = "s")) float ReloadTime = 2.f;
+
+    // Spread in degrees: starts at Min, grows by PerShot, recovers at Recovery per second.
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Spread") float MinSpread = 0.3f;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Spread") float MaxSpread = 4.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Spread") float SpreadPerShot = 0.5f;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Spread") float SpreadRecovery = 6.f;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Effects") TObjectPtr<UNiagaraSystem> MuzzleFlash;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Effects") TObjectPtr<USoundBase> FireSound;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Effects") TObjectPtr<USoundBase> DryFireSound;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Effects") TMap<TEnumAsByte<EPhysicalSurface>, FImpactEffect> Impacts;
+    UPROPERTY(EditDefaultsOnly, Category = "Rifle|Effects") FImpactEffect DefaultImpact;
+
+private:
+    int32 InMagazine = 0;
+    int32 InReserve = 0;
+    float CurrentSpread = 0.f;
+    float LastShotTime = -1000.f;
+    bool bTriggerHeld = false;
+    bool bReloading = false;
+    FTimerHandle FireTimer;
+    FTimerHandle ReloadTimer;
+
+    float SecondsPerShot() const { return 60.f / RoundsPerMinute; }
+    void Shoot();
+    void FinishReload();
+    bool GetAim(FVector& OutStart, FVector& OutDirection) const;
+    void PlayImpact(const FHitResult& Hit);
+    void Broadcast() { OnAmmoChanged.Broadcast(InMagazine, InReserve); }
+};
+```
+</Code>
+
+<Code file="HitscanRifle.cpp" on="Source/MyGame/Private">
+```cpp
+#include "HitscanRifle.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "NiagaraFunctionLibrary.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
+#include "GameFramework/Pawn.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
+
+// The custom "Weapon" channel from Project Settings.
+static constexpr ECollisionChannel ECC_Weapon = ECC_GameTraceChannel1;
+
+AHitscanRifle::AHitscanRifle()
+{
+    PrimaryActorTick.bCanEverTick = true;   // only to recover spread
+    Mesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("Mesh"));
+    SetRootComponent(Mesh);
+    Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+}
+
+void AHitscanRifle::BeginPlay()
+{
+    Super::BeginPlay();
+    InMagazine = MagazineSize;
+    InReserve = StartingReserve;
+    CurrentSpread = MinSpread;
+    Broadcast();
+}
+
+void AHitscanRifle::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    CurrentSpread = FMath::FInterpConstantTo(CurrentSpread, MinSpread, DeltaSeconds, SpreadRecovery);
+}
+
+void AHitscanRifle::PullTrigger()
+{
+    bTriggerHeld = true;
+
+    // However fast the player clicks, never fire sooner than the fire rate allows.
+    const float Now = GetWorld()->GetTimeSeconds();
+    const float Wait = FMath::Max(0.f, LastShotTime + SecondsPerShot() - Now);
+    GetWorldTimerManager().SetTimer(FireTimer, this, &AHitscanRifle::Shoot, SecondsPerShot(), bAutomatic, Wait);
+}
+
+void AHitscanRifle::ReleaseTrigger()
+{
+    bTriggerHeld = false;
+    GetWorldTimerManager().ClearTimer(FireTimer);
+}
+
+bool AHitscanRifle::GetAim(FVector& OutStart, FVector& OutDirection) const
+{
+    const APawn* OwnerPawn = Cast<APawn>(GetOwner());
+    const AController* C = OwnerPawn ? OwnerPawn->GetController() : nullptr;
+    if (!C)
+    {
+        return false;
+    }
+    FRotator ViewRotation;
+    C->GetPlayerViewPoint(OutStart, ViewRotation);   // camera for players, eyes for AI
+    OutDirection = ViewRotation.Vector();
+    return true;
+}
+
+void AHitscanRifle::Shoot()
+{
+    if (bReloading)
+    {
+        return;
+    }
+    if (InMagazine <= 0)
+    {
+        UGameplayStatics::PlaySoundAtLocation(this, DryFireSound, GetActorLocation());
+        ReleaseTrigger();
+        if (InReserve > 0) Reload();
+        return;
+    }
+
+    FVector ViewStart, ViewDir;
+    if (!GetAim(ViewStart, ViewDir))
+    {
+        return;
+    }
+    --InMagazine;
+    LastShotTime = GetWorld()->GetTimeSeconds();
+    Broadcast();
+
+    FCollisionQueryParams Params(TEXT("RifleShot"), true, this);
+    Params.AddIgnoredActor(GetOwner());
+    Params.bReturnPhysicalMaterial = true;       // so we know what surface we hit
+
+    // Trace 1: from the camera, with spread, to find the aim point.
+    const FVector ShotDir = FMath::VRandCone(ViewDir, FMath::DegreesToRadians(CurrentSpread));
+    FHitResult ViewHit;
+    const FVector ViewEnd = ViewStart + ShotDir * Range;
+    const FVector AimPoint = GetWorld()->LineTraceSingleByChannel(ViewHit, ViewStart, ViewEnd, ECC_Weapon, Params)
+        ? ViewHit.ImpactPoint : ViewEnd;
+
+    // Trace 2: from the muzzle to the aim point: the real shot.
+    const FVector Muzzle = Mesh->GetSocketLocation(MuzzleSocket);
+    const FVector ToAim = (AimPoint - Muzzle).GetSafeNormal();
+    FHitResult Hit;
+    const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Muzzle, Muzzle + ToAim * Range, ECC_Weapon, Params);
+
+    UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, MuzzleFlash, Muzzle, ToAim.Rotation());
+    UGameplayStatics::PlaySoundAtLocation(this, FireSound, Muzzle);
+
+    if (bHit)
+    {
+        if (AActor* Target = Hit.GetActor())
+        {
+            const APawn* OwnerPawn = Cast<APawn>(GetOwner());
+            UGameplayStatics::ApplyPointDamage(Target, Damage, ToAim, Hit,
+                                               OwnerPawn ? OwnerPawn->GetController() : nullptr, this, nullptr);
+        }
+        PlayImpact(Hit);
+    }
+
+    CurrentSpread = FMath::Min(CurrentSpread + SpreadPerShot, MaxSpread);
+}
+
+void AHitscanRifle::PlayImpact(const FHitResult& Hit)
+{
+    const EPhysicalSurface Surface = UPhysicalMaterial::DetermineSurfaceType(Hit.PhysMaterial.Get());
+    const FImpactEffect* Found = Impacts.Find(Surface);
+    const FImpactEffect& Fx = Found ? *Found : DefaultImpact;
+
+    const FRotator FacingOut = Hit.ImpactNormal.Rotation();
+    UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, Fx.Effect, Hit.ImpactPoint, FacingOut);
+    UGameplayStatics::PlaySoundAtLocation(this, Fx.Sound, Hit.ImpactPoint);
+
+    if (Fx.Decal)
+    {
+        // Decals project along their X axis: point it into the surface.
+        const FRotator IntoSurface = (-Hit.ImpactNormal).Rotation();
+        UGameplayStatics::SpawnDecalAtLocation(this, Fx.Decal, FVector(4.f, 6.f, 6.f), Hit.ImpactPoint, IntoSurface, 20.f);
+    }
+}
+
+void AHitscanRifle::Reload()
+{
+    if (bReloading || InMagazine == MagazineSize || InReserve <= 0)
+    {
+        return;
+    }
+    bReloading = true;
+    ReleaseTrigger();
+    GetWorldTimerManager().SetTimer(ReloadTimer, this, &AHitscanRifle::FinishReload, ReloadTime, false);
+}
+
+void AHitscanRifle::FinishReload()
+{
+    const int32 Needed = MagazineSize - InMagazine;
+    const int32 Taken = FMath::Min(Needed, InReserve);
+    InMagazine += Taken;
+    InReserve -= Taken;
+    bReloading = false;
+    Broadcast();
+}
+```
+</Code>
+
+The details that make it feel right:
+
+- **Fire rate.** The timer's *first delay* is the time left until the next shot is allowed. Click as fast as you like: shots never come faster than `RoundsPerMinute`. For a semi-automatic gun, `bAutomatic = false` makes the timer fire once per pull.
+- **Spread** is a cone around the aim (`VRandCone`). Each shot widens it, and `Tick` shrinks it back. Tapping stays accurate; spraying doesn't.
+- **`GetPlayerViewPoint`** returns the camera for a player and the eyes for an AI controller, so enemies in Sheet 6 can use the same rifle.
+- **`bReturnPhysicalMaterial`** must be on for `Hit.PhysMaterial` to be filled in. The surface type then picks the effect, sound and decal from a map you fill in Details.
+- **Decals** project along their X axis, so the decal is rotated to face *into* the surface, opposite the normal. The last argument makes each hole fade after 20 seconds, so they don't pile up forever.
+- **Point damage** passes the hit result, so the target knows the bone and location (lesson 4-4's headshot exercise).
+
+## <span class="sec-tag">Step 3</span>Give it to the character
+
+<Steps title="Hook it up">
+
+1. Build with the editor closed. Make `BP_Rifle` from `HitscanRifle`. Give **Mesh** a rifle skeletal mesh (the First Person pack has one) and check it has a socket named **Muzzle** at the barrel's end (open the mesh, **Skeleton Tree**, right-click a bone > **Add Socket**).
+2. Fill **Impacts**: Metal → sparks and a ricochet sound; Wood → splinters; Flesh → a blood puff and no decal; Concrete → dust and a bullet-hole decal. Set **Default Impact** too.
+3. In your character Blueprint, spawn `BP_Rifle` in BeginPlay with **Owner** set to self, and attach it to the arms' or body mesh's hand socket (lesson 5-1 explains sockets in detail).
+4. Bind `IA_Fire` Started → **Pull Trigger**, Completed → **Release Trigger**, and `IA_Reload` → **Reload**.
+
+</Steps>
+
+<BP name="BP_FPSCharacter" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Spawn Actor from Class|Class: BP_Rifle|Owner: self', 'fn:Attach Actor To Component|Parent: Arms|Socket: GripPoint|Rule: Snap to Target', 'var:SET Rifle'],
+  ['ev:EnhancedInputAction IA_Fire|Started', 'fn:Pull Trigger|Target: Rifle'],
+  ['ev:EnhancedInputAction IA_Fire|Completed', 'fn:Release Trigger|Target: Rifle'],
+  ['ev:EnhancedInputAction IA_Reload|Started', 'fn:Reload|Target: Rifle'],
+]} note="<b>Owner</b> matters: the rifle asks its owner's controller where the camera is, and ignores its owner in traces so you can't shoot yourself." />
+
+Shoot the target dummy from lesson 4-4: its health drops, it regenerates, and the bullet holes match the surface. Hold the trigger and watch the shots spread; tap and they stay tight.
+
+<Callout kind="unreal" title="See your traces">
+While testing, add `DrawDebugLine(GetWorld(), Muzzle, Hit.bBlockingHit ? Hit.ImpactPoint : End, FColor::Red, false, 1.f)` after the second trace. Or type `show collision` in the console to see what the trace can hit.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Shots hit yourself | Owner not set, or not ignored | Spawn with Owner = character; `AddIgnoredActor(GetOwner())` |
+| Bullets go through some walls | Those meshes ignore the Weapon channel | Check their collision preset's Weapon response |
+| Every surface uses the default effect | Physical material missing, or `bReturnPhysicalMaterial` off | Assign phys materials; turn the flag on |
+| Bullet holes stretched or invisible | Decal rotation or size wrong | Point the decal along −normal; size X is depth |
+| Automatic fire faster than set | Firing directly on input as well as from the timer | Fire only from the timer |
+| Shots don't land on the crosshair | Only the muzzle trace is used | Aim with the camera trace first |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why two traces per shot?', o:['For more damage','The camera trace finds the aim point; the muzzle trace finds what the bullet really hits','Traces are unreliable','Unreal requires it'], a:1, w:'It keeps shots on the crosshair and stops shooting through cover.'},
+  {q:'How does this rifle stop fast clicking beating the fire rate?', o:['It ignores clicks','The timer\'s first delay waits until the next shot is allowed','It slows the game','It can\'t'], a:1, w:'Wait = last shot time + seconds per shot − now.'},
+  {q:'Hit.PhysMaterial is always null. What\'s missing?', o:['A decal','bReturnPhysicalMaterial in the query params, and phys materials on surfaces','A Niagara system','The Weapon channel'], a:1, w:'Both are needed to get the surface type.'},
+  {q:'What does ECC_GameTraceChannel1 refer to?', o:['Visibility','The first custom trace or object channel made in Project Settings','The camera channel','Pawns'], a:1, w:'Custom channels are numbered in the order they\'re created.'},
+  {q:'Why ApplyPointDamage rather than ApplyDamage for bullets?', o:['It\'s faster','It passes the hit location, direction and bone to the target','It ignores armour','It\'s required for multiplayer'], a:1, w:'Point damage carries the hit result.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Recoil
+
+Kick the camera up a little each shot, and let it settle.
+
+<details>
+<summary>Show a solution</summary>
+
+In `Shoot`, after firing:
+
+```cpp
+if (APawn* P = Cast<APawn>(GetOwner()))
+{
+    P->AddControllerPitchInput(-RecoilPitch);                              // up (pitch input is inverted)
+    P->AddControllerYawInput(FMath::FRandRange(-RecoilYaw, RecoilYaw));    // a little side to side
+}
+```
+
+with `RecoilPitch = 0.4f`, `RecoilYaw = 0.15f` as `EditDefaultsOnly` floats. The player pulls the mouse down to compensate, which is the skill in many shooters. For recoil that settles back by itself, accumulate the kick in a variable and ease it out in Tick by adding the opposite pitch input. A camera shake on each shot adds feel without moving the aim.
+</details>
+
+### 2. Penetration
+
+Let bullets pass through thin wooden walls with half damage. How would you change the trace?
+
+<details>
+<summary>Show a solution</summary>
+
+Use `LineTraceMultiByChannel` with the Weapon channel set to **Overlap** for wood and **Block** for everything else. It returns every overlap up to and including the first block, in order. Then walk the results:
+
+```cpp
+TArray<FHitResult> Hits;
+GetWorld()->LineTraceMultiByChannel(Hits, Muzzle, End, ECC_Weapon, Params);
+float Remaining = Damage;
+for (const FHitResult& H : Hits)
+{
+    if (AActor* T = H.GetActor()) UGameplayStatics::ApplyPointDamage(T, Remaining, ToAim, H, Instigator, this, nullptr);
+    PlayImpact(H);
+    Remaining *= 0.5f;   // each layer halves it
+}
+```
+
+Make a collision preset **PenetrableWood** with Weapon set to Overlap, and use it on wooden walls. Only overlapped (not blocking) hits come before the final block, so the loop naturally ends at the first solid wall.
+</details>
+
+### 3. Hit marker
+
+Show a small X on the crosshair when a shot hits an enemy (not a wall), and a red one on a kill.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a delegate `FOnRifleHit(bool bKilled)` to the rifle. After `ApplyPointDamage`, check whether the target has a health component (lesson 4-4) and whether it's now dead:
+
+```cpp
+if (const UHealthComponent* H = Target->FindComponentByClass<UHealthComponent>())
+{
+    OnHit.Broadcast(H->IsDead());
+}
+```
+
+The HUD widget (Sheet 7) binds to `OnHit` and plays a short fade animation of an X image, tinted red when `bKilled`. Checking for a health component means walls and crates without one never show a marker.
+</details>
