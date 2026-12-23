@@ -143,7 +143,10 @@ class UCanvas : public UObject { public: float ClipX = 0, ClipY = 0; };
 class UFont : public UObject {};
 
 // ---------- camera ----------
-class UCameraComponent : public USceneComponent { public: float FieldOfView = 90; bool bUsePawnControlRotation = false; void SetFieldOfView(float F); bool bConstrainAspectRatio = false; struct FPostProcessSettings_Fwd* Dummy = nullptr; float PostProcessBlendWeight = 1; };
+struct FWeightedBlendable { float Weight = 1; UObject* Object = nullptr; FWeightedBlendable(); FWeightedBlendable(float W, UObject* O); };
+struct FWeightedBlendables { TArray<FWeightedBlendable> Array; };
+struct FPostProcessSettings { FWeightedBlendables WeightedBlendables; bool bOverride_VignetteIntensity = false; float VignetteIntensity = 0.4f; bool bOverride_AutoExposureBias = false; float AutoExposureBias = 0; bool bOverride_BloomIntensity = false; float BloomIntensity = 0; void AddBlendable(UObject* O, float W); };
+class UCameraComponent : public USceneComponent { public: float FieldOfView = 90; bool bUsePawnControlRotation = false; void SetFieldOfView(float F); bool bConstrainAspectRatio = false; FPostProcessSettings PostProcessSettings; float PostProcessBlendWeight = 1; };
 class USpringArmComponent : public USceneComponent { public: float TargetArmLength = 300; FVector SocketOffset, TargetOffset; bool bUsePawnControlRotation = false; bool bDoCollisionTest = true; bool bEnableCameraLag = false; bool bEnableCameraRotationLag = false; float CameraLagSpeed = 10, CameraRotationLagSpeed = 10, ProbeSize = 12; bool bInheritPitch = true, bInheritYaw = true, bInheritRoll = true; static const FName SocketName; FVector GetUnfixedCameraPosition() const; bool IsCollisionFixApplied() const; };
 class ACameraActor : public AActor { public: UCameraComponent* GetCameraComponent() const; };
 

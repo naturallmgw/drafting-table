@@ -106,4 +106,9 @@ export const VIDEOS = {
   MSSPIU7FjIU: { title: "How To Make A Enemy Targeting System In Unreal Engine 5 ( Toggle Lock On & Switch Between Targets )", channel: "Unreal University", handle: '@UnrealUniversity', length: '', checked: '2026-12-23' },
   cMV2wPywDzI: { title: "How To Pickup Objects Using A Physics Handle To Go Building In UE 5", channel: "Crazedmonkey231", handle: '@crazedmonkey231', length: '', checked: '2026-12-23' },
   "IVrhBJgOV-g": { title: "Unreal Engine 5.7 - Chaos Destruction for Beginners - Part 1: The Basics", channel: "Crawford Terrace Studios", handle: '@CrawfordTerraceStudios-CTS', length: '', checked: '2026-12-23' },
+  iZKN5ournCc: { title: "How To Use Metahuman Creator Plugin - Unreal Engine 5.6 Metahuman Tutorial", channel: "Pitchfork Academy", handle: '@PitchforkAcademy', length: '', checked: '2026-12-23' },
+  o23kQRj3zd4: { title: "How To Replace The Mannequin With A Metahuman - Unreal Engine 5.6 Metahuman Tutorial", channel: "Pitchfork Academy", handle: '@PitchforkAcademy', length: '', checked: '2026-12-23' },
+  "-ycvQ5zGKYU": { title: "Unreal Engine 5.1/5.2 - Complete Menu system - Localization - Add a New Language", channel: "CodeLikeMe", handle: '@CodeLikeMe', length: '', checked: '2026-12-23' },
+  rFaHuiVk5fY: { title: "Render Targets in Unreal 5.3 (In-Game Cameras!)", channel: "Synty Studios", handle: '@syntystudios', length: '', checked: '2026-12-23' },
+  "4clmzyF05W4": { title: "Creating a Minimap, and using Hidden and Show Scene Capture Flags, with Unreal Engine 5.2", channel: "Alamar's Dev Domain", handle: '@AlamarsDevDomain', length: '', checked: '2026-12-23' },
 };

@@ -454,3 +454,20 @@ class UPhysicsHandleComponent : public UActorComponent { public: void GrabCompon
 enum EAngularConstraintMotion { ACM_Free, ACM_Limited, ACM_Locked };
 enum ELinearConstraintMotion { LCM_Free, LCM_Limited, LCM_Locked };
 class UPhysicsConstraintComponent : public USceneComponent { public: void SetConstrainedComponents(UPrimitiveComponent* A, FName BoneA, UPrimitiveComponent* B, FName BoneB); void SetAngularSwing1Limit(EAngularConstraintMotion M, float Deg); void SetAngularSwing2Limit(EAngularConstraintMotion M, float Deg); void SetAngularTwistLimit(EAngularConstraintMotion M, float Deg); void SetLinearXLimit(ELinearConstraintMotion M, float L); void SetLinearYLimit(ELinearConstraintMotion M, float L); void SetLinearZLimit(ELinearConstraintMotion M, float L); void SetDisableCollision(bool b); void BreakConstraint(); bool IsBroken(); void SetLinearBreakable(bool b, float Threshold); void SetAngularBreakable(bool b, float Threshold); };
+
+// ---------- localisation (Sheet 7 addition) ----------
+struct FFormatArgumentValue { FFormatArgumentValue(int32 V); FFormatArgumentValue(int64 V); FFormatArgumentValue(float V); FFormatArgumentValue(double V); FFormatArgumentValue(const FText& V); };
+struct FFormatNamedArguments { void Add(const FString& Key, const FFormatArgumentValue& V); };
+class FCulture { public: FString GetName() const; FString GetNativeName() const; FString GetDisplayName() const; FString GetTwoLetterISOLanguageName() const; };
+using FCulturePtr = TSharedPtr<FCulture>; using FCultureRef = TSharedRef<FCulture>;
+class FInternationalization { public: static FInternationalization& Get(); FCultureRef GetCurrentLanguage() const; FCultureRef GetCurrentCulture() const; FCultureRef GetDefaultLanguage() const; FCulturePtr GetCulture(const FString& Name); bool SetCurrentCulture(const FString& Name); };
+enum class ELocalizationLoadFlags : uint8 { None = 0, Editor = 1, Game = 2, Engine = 4, Native = 8, Additional = 16 };
+class FTextLocalizationManager { public: static FTextLocalizationManager& Get(); TArray<FString> GetLocalizedCultureNames(ELocalizationLoadFlags Flags) const; };
+class UKismetInternationalizationLibrary : public UObject { public: static bool SetCurrentCulture(const FString& Culture, bool SaveToConfig = false); static FString GetCurrentCulture(); static bool SetCurrentLanguage(const FString& Culture, bool SaveToConfig = false); static FString GetCurrentLanguage(); static FString GetDefaultLanguage(); };
+
+// ---------- scene capture (Sheet 8 addition) ----------
+namespace ECameraProjectionMode { enum Type { Perspective, Orthographic }; }
+enum ESceneCaptureSource { SCS_SceneColorHDR, SCS_SceneColorHDRNoAlpha, SCS_FinalColorLDR, SCS_SceneColorSceneDepth, SCS_SceneDepth, SCS_DeviceDepth, SCS_Normal, SCS_BaseColor, SCS_FinalColorHDR, SCS_FinalToneCurveHDR };
+struct FEngineShowFlags { void SetFog(bool B); void SetDynamicShadows(bool B); void SetAtmosphere(bool B); void SetPostProcessing(bool B); void SetSkyLighting(bool B); };
+class USceneCaptureComponent : public USceneComponent { public: bool bCaptureEveryFrame = true; bool bCaptureOnMovement = true; FEngineShowFlags ShowFlags; TArray<TWeakObjectPtr<AActor>> HiddenActors; TArray<TObjectPtr<AActor>> ShowOnlyActors; void HideActorComponents(AActor* A, bool bIncludeChildren = true); void ShowOnlyActorComponents(AActor* A, bool bIncludeChildren = true); };
+class USceneCaptureComponent2D : public USceneCaptureComponent { public: TEnumAsByte<ECameraProjectionMode::Type> ProjectionType = ECameraProjectionMode::Perspective; float FOVAngle = 90; float OrthoWidth = 512; TObjectPtr<UTextureRenderTarget2D> TextureTarget; ESceneCaptureSource CaptureSource = SCS_SceneColorHDR; FPostProcessSettings PostProcessSettings; float PostProcessBlendWeight = 1; void CaptureScene(); };

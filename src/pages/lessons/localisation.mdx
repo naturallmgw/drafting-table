@@ -1,0 +1,239 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Localisation: other languages"
+sheet: u
+module: u5
+meta: about 3 hours · after 7-2 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "A game in the player's own language reaches far more people. Unreal has a complete localisation pipeline: every piece of player-facing text is an FText, the Localization Dashboard gathers it all, translators fill in each language, and the game switches language at runtime. You'll translate the menu and HUD into Bangla, add a font that has Bangla letters, handle plurals and number formats properly, and add a language picker to the settings menu."
+video: -ycvQ5zGKYU
+videoNote: "CodeLikeMe adds a new language to a complete menu system with the Localization Dashboard, the same workflow as this lesson."
+buildsOn:
+  - menus-settings
+next:
+  href: lessons/materials/
+  label: "Next sheet: materials and the material editor"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>The pipeline
+
+<Fig name="u5-localisation" wide caption="Write player-facing text as <b>FText</b> (LOCTEXT in C++, text properties in Blueprints and widgets, or String Tables). The <b>Localization Dashboard</b> gathers every text, you or a translator fill in each language, and <b>Compile</b> builds the files the game loads. At runtime, <b>Set Current Culture</b> switches everything at once." />
+
+| Text type | Use for | Translated? |
+|---|---|---|
+| `FText` | Anything the player reads | Yes: it carries a key and can be gathered |
+| `FString` | Names you build in code, file paths, debug | No |
+| `FName` | Identifiers: tags, sockets, row names | No |
+
+The rule from 3-4: if a player sees it, it's an `FText`. An `FString` turned into text with `FText::FromString` can't be translated, because the dashboard can't find it.
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity's Localization package (String Tables, Locales, `LocalizedString`) maps closely: Unreal's **String Tables** are the same idea, **cultures** are Unity's Locales, and `FText` is a `LocalizedString` built into the engine's text type. The difference is that Unreal can gather texts straight out of every Blueprint and widget, so you rarely make table entries by hand.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Text that can be translated
+
+<Code file="LanguageLibrary.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+#include "LanguageLibrary.generated.h"
+
+UCLASS()
+class MYGAME_API ULanguageLibrary : public UBlueprintFunctionLibrary
+{
+    GENERATED_BODY()
+
+public:
+    // Culture codes the game has translations for, e.g. "en", "bn".
+    UFUNCTION(BlueprintPure, Category = "Language")
+    static TArray<FString> GetGameLanguages();
+
+    UFUNCTION(BlueprintPure, Category = "Language")
+    static FString GetCurrentLanguage();
+
+    // The language's own name for itself ("English", "বাংলা") for the settings list.
+    UFUNCTION(BlueprintPure, Category = "Language")
+    static FText GetLanguageName(const FString& Culture);
+
+    // Switches every text in the game, and remembers the choice for next time.
+    UFUNCTION(BlueprintCallable, Category = "Language")
+    static bool SetLanguage(const FString& Culture);
+
+    // "1 enemy left" / "3 enemies left", with the plural rule of the current language.
+    UFUNCTION(BlueprintPure, Category = "Language")
+    static FText EnemiesLeft(int32 Count);
+
+    // "Mahin: 1,250" with the number formatted for the current language.
+    UFUNCTION(BlueprintPure, Category = "Language")
+    static FText ScoreLine(const FText& PlayerName, int32 Score);
+
+    // A text from a String Table asset made in the editor.
+    UFUNCTION(BlueprintPure, Category = "Language")
+    static FText MenuText(const FString& Key);
+};
+```
+</Code>
+
+<Code file="LanguageLibrary.cpp" on="Source/MyGame/Private">
+```cpp
+#include "LanguageLibrary.h"
+#include "Internationalization/Internationalization.h"
+#include "Internationalization/Culture.h"
+#include "Internationalization/TextLocalizationManager.h"
+#include "Kismet/KismetInternationalizationLibrary.h"
+
+// Every LOCTEXT in this file gets this namespace; together with the key it identifies the text.
+#define LOCTEXT_NAMESPACE "Language"
+
+TArray<FString> ULanguageLibrary::GetGameLanguages()
+{
+    return FTextLocalizationManager::Get().GetLocalizedCultureNames(ELocalizationLoadFlags::Game);
+}
+
+FString ULanguageLibrary::GetCurrentLanguage()
+{
+    return FInternationalization::Get().GetCurrentLanguage()->GetName();
+}
+
+FText ULanguageLibrary::GetLanguageName(const FString& Culture)
+{
+    const FCulturePtr Found = FInternationalization::Get().GetCulture(Culture);
+    return Found.IsValid() ? FText::FromString(Found->GetNativeName()) : FText::FromString(Culture);
+}
+
+bool ULanguageLibrary::SetLanguage(const FString& Culture)
+{
+    // true = save it in the user's GameUserSettings.ini, so the game starts in this language next time.
+    return UKismetInternationalizationLibrary::SetCurrentCulture(Culture, true);
+}
+
+FText ULanguageLibrary::EnemiesLeft(int32 Count)
+{
+    FFormatNamedArguments Args;
+    Args.Add(TEXT("Count"), Count);
+    // ICU plural forms: each language's translation lists the forms that language needs.
+    return FText::Format(LOCTEXT("EnemiesLeft", "{Count} {Count}|plural(one=enemy,other=enemies) left"), Args);
+}
+
+FText ULanguageLibrary::ScoreLine(const FText& PlayerName, int32 Score)
+{
+    FFormatNamedArguments Args;
+    Args.Add(TEXT("Name"), PlayerName);
+    Args.Add(TEXT("Score"), FText::AsNumber(Score));     // grouping and digits follow the culture
+    return FText::Format(LOCTEXT("ScoreLine", "{Name}: {Score}"), Args);
+}
+
+FText ULanguageLibrary::MenuText(const FString& Key)
+{
+    return FText::FromStringTable(FName(TEXT("/Game/UI/ST_Menu.ST_Menu")), Key);
+}
+
+#undef LOCTEXT_NAMESPACE
+```
+</Code>
+
+Translators see the whole sentence `{Count} {Count}|plural(one=enemy,other=enemies) left` and can reorder it, because word order differs between languages. Never build a sentence by gluing pieces together (`"You have " + N + " coins"`): it can't be translated well.
+
+<Steps title="Texts in the editor">
+
+1. **String Table:** right-click > **Miscellaneous > String Table**, `ST_Menu` in `/Game/UI`. Add keys `Play`, `Settings`, `Quit`, `Resume` with English text.
+2. In your menu widgets (7-2), select a button's text, click the small flag/arrow next to **Text** and pick **ST_Menu → Play**. Widget texts typed directly are gathered too; the table just keeps menu words in one place.
+3. HUD (7-1): replace the "Enemies: 3" text with **Enemies Left** from the library.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Gather, translate, compile
+
+<Steps title="Localization Dashboard">
+
+1. **Tools > Localization Dashboard**. The **Game** target is there. Under *Gather Text*, tick **Gather from Text Files** (add your `Source` folder, files `*.h;*.cpp`) and **Gather from Packages** (add `Content/*`).
+2. **Cultures**: add **Bengali (bn)**. Keep English as the native culture.
+3. Click **Gather Text**. The word counts fill in: every FText the project contains.
+4. Click the translate icon next to Bengali to open the **Translation Editor**: each text with its English source; type the Bangla. Or **Export Text** to `.po` files for a translator, then **Import Text**.
+5. Click **Compile Text**. This writes the `.locres` files the game loads.
+6. **Project Settings > Packaging > Localizations to Package**: tick Bengali, or packaged builds (10-3) won't include it.
+7. To preview in the editor: **Editor Preferences > Region & Language > Preview Game Language** = Bengali, then play.
+
+</Steps>
+
+## <span class="sec-tag">Step 3</span>A font with Bangla letters
+
+Unreal's default font has no Bangla glyphs, so Bangla text shows as empty boxes until you add one.
+
+<Steps title="Composite font">
+
+1. Download a font with Bangla letters and a licence that allows games, for example **Noto Sans Bengali** (SIL Open Font License). Import the `.ttf` files.
+2. Open (or create) the **Font** asset your widgets use. In its **Composite Font** settings, add a **Sub-Font Family**: name it Bengali, add the Noto typeface, set **Character Ranges** to `0980-09FF` (the Bangla Unicode block) and **Cultures** to `bn`.
+3. Save. Every widget using that font now draws Bangla with Noto and everything else with the default typeface. Unreal shapes complex scripts (joined letters and vowel signs) through its text shaping, so conjuncts appear correctly.
+
+</Steps>
+
+## <span class="sec-tag">Step 4</span>A language picker
+
+<BP name="WBP_SettingsMenu (language row)" graph="Event Graph" rows={[
+  ['ev:Event Construct', 'fn:Get Game Languages', 'fn:For Each → Add Option (Get Language Name)', 'fn:Set Selected Option|Get Language Name (Get Current Language)'],
+  ['ev:On Selection Changed (Combo Box)', 'fn:Find code for the chosen name', 'fn:Set Language|code', 'fn:(all widgets update at once)'],
+]} note="Widgets with FText update themselves when the culture changes, so no refresh code is needed. Texts you built from FStrings or cached as strings won't change: another reason to keep FText all the way to the screen." />
+
+Numbers, dates and plurals follow the culture: `FText::AsNumber(1250)` reads "1,250" in English and is formatted by the Bangla rules in Bangla (which can include Bangla digits). Test long translations too: German or Bangla words can be much longer than English, so give buttons room or let text wrap.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| A text never shows up to translate | It's an FString or `FText::FromString` | Use LOCTEXT, a text property or a String Table |
+| Bangla shows as boxes | Font has no Bangla glyphs | Composite font with a Bangla sub-font |
+| Translations missing in the packaged game | Culture not packaged or not compiled | Compile Text; tick it in Localizations to Package |
+| Language resets on restart | Culture not saved | `SetCurrentCulture(Culture, true)` |
+| Same English word needs two translations | Two meanings share one key | Use different keys or namespaces ("Close" the door vs "Close" the menu) |
+| Text overflows buttons | Translations are longer | Auto-wrap, size to content, or shorter wording per language |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which type should the "Game Over" label use?', o:['FString','FName','FText','char*'], a:2, w:'Player-facing text is FText.'},
+  {q:'What does Gather Text do?', o:['Translates automatically','Finds every localisable text in code and assets','Downloads fonts','Compiles C++'], a:1, w:'It collects texts for translation.'},
+  {q:'Why not build "You have " + N + " coins" from pieces?', o:['Slower','Other languages need different word order and plural forms; FText::Format with a whole sentence lets translators handle it','It\'s not allowed','It uses more memory'], a:1, w:'Translate whole sentences.'},
+  {q:'Bangla text shows as empty boxes. Cause?', o:['Not translated','The font has no Bangla glyphs','Wrong culture code','Packaging'], a:1, w:'Add a font with those letters.'},
+  {q:'What does the second argument true do in SetCurrentCulture(Culture, true)?', o:['Restarts the game','Saves the choice to the user\'s settings','Translates missing texts','Switches fonts'], a:1, w:'It persists the language.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Start in the player's language
+
+On first launch, pick the language from the system if the game has it, else English.
+
+<details>
+<summary>Show a solution</summary>
+
+`FInternationalization::Get().GetDefaultLanguage()->GetName()` (or the Blueprint node **Get Default Language**) gives the system language, e.g. "bn-BD". Check whether it, or its first two letters, is in `GetGameLanguages()`; if so, `SetLanguage` with that code, otherwise "en". Do this only when there's no saved choice yet (a flag in your settings save from 7-2), so a player's own pick is never overridden.
+</details>
+
+### 2. Localised voice and subtitles
+
+The guide from 5-7 should speak Bangla in the Bangla version.
+
+<details>
+<summary>Show a solution</summary>
+
+Assets can be localised too: in the Content Browser, right-click the English voice line > **Asset Localization > Create Localized Asset > Bengali**, then replace its sound with the Bangla recording. When the culture is Bengali, the engine loads the Bangla version automatically. The subtitle is an FText, so it's already gathered and translated. Facial animation would ideally be redone from the Bangla audio (5-7, audio-driven).
+</details>
+
+### 3. Right-to-left
+
+What changes for Arabic or Urdu?
+
+<details>
+<summary>Show a solution</summary>
+
+Those languages read right to left. Unreal's text shaping handles the direction within a text block, but layouts should mirror too: set **Flow Direction** on the widgets (or let it follow the culture), and check anchors and icons that assume left-to-right (arrows, progress bars filling from the left). Add a suitable font as a sub-font, as with Bangla, and test every screen.
+</details>

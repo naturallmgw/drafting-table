@@ -148,6 +148,7 @@ public:
     static FText AsNumber(float n);
     static FText AsPercent(float n);
     template <typename... A> static FText Format(FText Pattern, A&&... a) { return Pattern; }
+    static FText FromStringTable(const class FName& TableId, const FString& Key);
     static FText AsNumber(double n); static FText AsNumber(int64 n); static FText AsTimespan(const struct FTimespan& t);
     bool EqualTo(const FText& o) const { return S.S == o.S.S; } bool IdenticalTo(const FText& o) const { return S.S == o.S.S; } int32 CompareTo(const FText& o) const { return S.S.compare(o.S.S); }
     static FText GetEmpty();

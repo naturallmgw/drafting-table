@@ -1,0 +1,12 @@
+from svg import Fig
+f = Fig(900, 330)
+f.text(20, 28, 'A MetaHuman in your game: the Mannequin animates, the MetaHuman copies it', size=15, weight=700, mono=False)
+f.box(30, 70, 220, 70, 'Character (4-2)', col='c', sub='Mesh: Manny, hidden, animated', size=12.5)
+f.box(330, 70, 230, 70, 'MetaHuman Body', col='i', sub='Retarget Pose From Mesh', size=12.5)
+f.box(640, 70, 230, 70, 'Face', col='i', sub='follows body; face anims', size=12.5)
+f.arrow(250, 105, 328, 105, stroke='ink'); f.arrow(560, 105, 638, 105, stroke='ink')
+f.text(289, 97, 'pose', size=10, anchor='middle', fill='mute'); f.text(599, 97, 'head', size=10, anchor='middle', fill='mute')
+f.box(640, 190, 230, 60, 'Face animation', col='n', sub='MetaHuman Animator: video or audio', size=12)
+f.arrow(755, 190, 755, 142, stroke='ok')
+f.lines(30, 200, ['Your gameplay code, input, montages and Anim BP stay on the', 'Mannequin from Sheets 4 and 5. The MetaHuman is the look.', '', 'MetaHumans are heavy: keep a few near the camera,', 'use their lower LODs and card hair for the rest.'], size=12, mono=False, gap=21)
+f.save('n7-metahuman')

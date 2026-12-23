@@ -1,0 +1,290 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "MetaHuman and facial animation"
+sheet: n
+module: n7
+meta: about 3 hours · after 5-1 to 5-3 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "MetaHumans are Epic's realistic digital humans: full body, face rig, hair and clothing, ready to animate. You'll create one, put it on the character you already have (so all your movement, montages and Anim Blueprints keep working), give it facial animation from video or audio, and build a guide NPC who turns to the player and greets them with lip-synced speech. You'll also learn what MetaHumans cost and how to keep a game fast with them."
+video: iZKN5ournCc
+videoNote: "Pitchfork Academy shows the MetaHuman Creator inside Unreal Engine 5.6. Their second video, below, replaces the Mannequin on a playable character with a MetaHuman."
+more:
+  - o23kQRj3zd4
+buildsOn:
+  - montages
+next:
+  href: lessons/navigation/
+  label: "Next sheet: navigation and moving AI"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Look and logic apart
+
+<Fig name="n7-metahuman" wide caption="Keep the <b>Mannequin</b> as the animated skeleton your gameplay uses, hidden. The MetaHuman <b>Body</b> copies its pose every frame through an IK Retargeter, and the <b>Face</b> follows the body while playing its own facial animation. Gameplay code never has to know which look the character wears." />
+
+| Part | What it is |
+|---|---|
+| **MetaHuman Creator** | Where you design the person: face, body type, skin, hair, eyes, clothing |
+| **Assembled MetaHuman** | A Blueprint with Body, Face, hair (groom) and clothing components, plus LODs |
+| **Body skeleton** | The MetaHuman skeleton, close to the UE5 Mannequin's, so retargeting is straightforward |
+| **Face rig** | Hundreds of facial controls driven by animation curves |
+| **MetaHuman Animator** | Turns video of a real face, or an audio recording, into facial animation |
+| **Live Link Face** | A phone app that streams your face to the editor live |
+
+<Callout kind="note" title="Versions">
+How you create a MetaHuman has changed between engine versions. In **Unreal Engine 5.6 and later**, MetaHuman Creator runs **inside the editor** as a plugin and you assemble the character there. Older versions used a web app and brought characters in through Quixel Bridge or Fab. The steps below follow the in-editor way; the rest of the lesson is the same either way.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Make a MetaHuman
+
+<Steps title="Create and assemble">
+
+1. **Edit > Plugins**: enable **MetaHuman Creator** (and **MetaHuman Animator** for Step 3), restart.
+2. Content Browser: right-click > **MetaHuman > MetaHuman Character**. Open it: pick a preset, then sculpt the face, choose body proportions, skin, eyes, hair and clothes.
+3. **Assemble** the character for your project (choose an optimised or cinematic quality). This produces a Blueprint, for example `BP_Aisha`, with Body, Face and hair components.
+4. Drop it in the level: it stands in an A-pose. Look at its LODs: in the viewport, **LOD** dropdown, or move the camera away and watch the hair switch to cards.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Put it on your character
+
+The cleanest set-up keeps the Mannequin you've animated since 4-2 and makes the MetaHuman copy it:
+
+<Steps title="Mannequin drives MetaHuman">
+
+1. Open your character Blueprint (`BP_Hero`, child of `AHeroCharacter`). Keep **Mesh** as Manny with your Anim Blueprint, but untick its **Visible** (it still animates: set **Visibility Based Anim Tick Option** to *Always Tick Pose and Refresh Bones*).
+2. Add the MetaHuman's **Body** skeletal mesh as a child of Mesh, and the **Face** as a child of Body. Add the hair and clothing components the assembled Blueprint has.
+3. Body's Anim Class: an Anim Blueprint with one node, **Retarget Pose From Mesh** (use attached parent), set to an **IK Retargeter** from the Manny IK Rig to the MetaHuman IK Rig (5-1 showed how; MetaHuman content includes rigs for this).
+4. Face: set **Leader Pose Component** to Body for the head and neck, or use the MetaHuman's face Anim Blueprint, which already follows the body and adds facial animation.
+5. Play: your hero runs, jumps and attacks with all its montages, as a MetaHuman.
+
+</Steps>
+
+## <span class="sec-tag">Step 3</span>Facial animation
+
+| Source | How | Use for |
+|---|---|---|
+| **Video** (MetaHuman Animator) | Record yourself on a phone or stereo head camera, process it into an animation sequence for the face | Cutscenes, key dialogue |
+| **Audio** (MetaHuman Animator) | Feed a voice recording; it generates lip sync and some expression | Lots of lines quickly |
+| **Live Link Face** | Phone app streams in real time | Rehearsing, virtual production |
+| **Hand-keyed** | Face controls in Sequencer (8-6) | Small fixes, stylised moments |
+
+The result is an **animation sequence for the Face skeleton**. Play it with a Level Sequence in cutscenes, or in gameplay through a montage on the face's Anim Blueprint slot, together with the voice line.
+
+## <span class="sec-tag">Step 4</span>A guide who greets you
+
+<Code file="GreeterComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "GreeterComponent.generated.h"
+
+class UAnimMontage;
+class USoundBase;
+class USkeletalMeshComponent;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnSubtitle, FText, Line);
+
+// Put on an NPC with a face mesh (a MetaHuman or any character).
+// When the player comes close, the NPC turns to face them and plays a spoken greeting once.
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UGreeterComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UGreeterComponent();
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+    UPROPERTY(BlueprintAssignable, Category = "Greeter") FOnSubtitle OnSubtitle;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditAnywhere, Category = "Greeter", meta = (Units = "cm")) float GreetDistance = 400.f;
+    UPROPERTY(EditAnywhere, Category = "Greeter", meta = (Units = "deg/s")) float TurnSpeed = 120.f;
+    // Name of the face component: "Face" on assembled MetaHumans.
+    UPROPERTY(EditAnywhere, Category = "Greeter") FName FaceComponentName = TEXT("Face");
+    UPROPERTY(EditAnywhere, Category = "Greeter") TObjectPtr<UAnimMontage> FaceMontage;   // facial animation
+    UPROPERTY(EditAnywhere, Category = "Greeter") TObjectPtr<UAnimMontage> BodyMontage;   // a wave, optional
+    UPROPERTY(EditAnywhere, Category = "Greeter") TObjectPtr<USoundBase> VoiceLine;
+    UPROPERTY(EditAnywhere, Category = "Greeter") FText Subtitle;
+
+private:
+    UPROPERTY() TObjectPtr<USkeletalMeshComponent> Face;
+    bool bGreeted = false;
+    bool bFacingPlayer = false;
+
+    void Greet();
+};
+```
+</Code>
+
+<Code file="GreeterComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GreeterComponent.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/Character.h"
+#include "Kismet/GameplayStatics.h"
+
+UGreeterComponent::UGreeterComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.TickInterval = 0.05f;      // 20 times a second is plenty for this
+}
+
+void UGreeterComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    TArray<USkeletalMeshComponent*> Meshes;
+    GetOwner()->GetComponents(Meshes);
+    for (USkeletalMeshComponent* Mesh : Meshes)
+    {
+        if (Mesh->GetFName() == FaceComponentName)
+        {
+            Face = Mesh;
+        }
+    }
+}
+
+void UGreeterComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    const APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
+    if (!Player)
+    {
+        return;
+    }
+    AActor* Owner = GetOwner();
+    const FVector ToPlayer = Player->GetActorLocation() - Owner->GetActorLocation();
+    bFacingPlayer = ToPlayer.SizeSquared() <= GreetDistance * GreetDistance;
+    if (!bFacingPlayer)
+    {
+        return;
+    }
+    // Turn on the spot, yaw only, at a steady speed (3-9).
+    FRotator Desired = ToPlayer.Rotation();
+    Desired.Pitch = 0.f;
+    Desired.Roll = 0.f;
+    Owner->SetActorRotation(FMath::RInterpConstantTo(Owner->GetActorRotation(), Desired, DeltaTime, TurnSpeed));
+
+    // Greet once, when nearly facing them.
+    if (!bGreeted && FMath::Abs(FMath::FindDeltaAngleDegrees(Owner->GetActorRotation().Yaw, Desired.Yaw)) < 20.0)
+    {
+        Greet();
+    }
+}
+
+void UGreeterComponent::Greet()
+{
+    bGreeted = true;
+    if (Face && FaceMontage)
+    {
+        if (UAnimInstance* FaceAnim = Face->GetAnimInstance())
+        {
+            FaceAnim->Montage_Play(FaceMontage);
+        }
+    }
+    if (const ACharacter* Character = Cast<ACharacter>(GetOwner()); Character && BodyMontage)
+    {
+        if (UAnimInstance* BodyAnim = Character->GetMesh()->GetAnimInstance())
+        {
+            BodyAnim->Montage_Play(BodyMontage);
+        }
+    }
+    if (VoiceLine)
+    {
+        // Attached to the face, so the voice comes from the mouth and moves with the head.
+        UGameplayStatics::SpawnSoundAttached(VoiceLine, Face ? static_cast<USceneComponent*>(Face) : GetOwner()->GetRootComponent());
+    }
+    OnSubtitle.Broadcast(Subtitle);
+}
+```
+</Code>
+
+<Steps title="Make the guide">
+
+1. Record a short line ("Welcome, traveller. The gate is that way."), import it as a sound wave.
+2. With **MetaHuman Animator**, create a **MetaHuman Performance** from that audio (audio-driven), process it, and export the face animation. Make a montage from it (right-click > **Create > Create AnimMontage**), using the slot the face Anim Blueprint plays (add a **Slot** node in that Anim Blueprint if it has none).
+3. Make an NPC Blueprint from **Character** with the MetaHuman set-up from Step 2, add **Greeter**, and set Face Montage, Voice Line and Subtitle. Optionally a wave montage for the body.
+4. Bind **On Subtitle** in your HUD to show the line for a few seconds.
+5. Walk up to the guide: they turn, speak with lip sync and wave.
+
+</Steps>
+
+## <span class="sec-tag">Performance</span>MetaHumans in a game
+
+| Cost | What to do |
+|---|---|
+| Strand hair (grooms) | Use card or mesh hair LODs at distance; only the hero close up gets strands |
+| Many bones and morph targets | Lower LODs for NPCs; **Forced LOD** for background characters |
+| Several skeletal meshes per character | Merge clothing into the body where possible; fewer components |
+| Face animation every frame | Pause face animation when not rendered (5-1's visibility settings) |
+| Memory | Optimised assembly quality for games, cinematic only for cutscenes |
+
+A practical rule: MetaHumans for the hero and the few characters the camera gets close to, simpler characters (or MetaHuman low LODs) for crowds. Measure with the tools from 10-1.
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity has nothing built in quite like MetaHuman; the closest is buying realistic characters and a lip sync package. The retargeting part, making one rig drive another, is like Unity's Humanoid avatar system, done with IK Rigs and the IK Retargeter.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| MetaHuman stays in A-pose | Retarget node has no source, or Mannequin isn't animating | Use attached parent; keep the hidden mesh ticking |
+| Head floats or neck seams | Face not following the body | Leader pose to Body, or the MetaHuman face Anim Blueprint |
+| Face montage does nothing | Face Anim Blueprint has no matching slot | Add the slot node; use the same slot in the montage |
+| Feet slide or arms clip | IK Retargeter chains not matched | Check chain mapping in the retargeter |
+| Frame rate drops with three NPCs | Strand hair and cinematic LODs | Optimised assembly; card hair; forced LODs |
+| Voice comes from the floor | Sound attached to the root | Attach to the face component |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why keep the hidden Mannequin when using a MetaHuman?', o:['It\'s required by Epic','Your existing animation and gameplay drive it; the MetaHuman copies its pose','For collision','To save memory'], a:1, w:'Separate the animated skeleton from the look.'},
+  {q:'What does Retarget Pose From Mesh do?', o:['Changes the mesh','Copies another mesh\'s pose through an IK Retargeter, every frame','Exports animation','Bakes LODs'], a:1, w:'Live retargeting.'},
+  {q:'What can MetaHuman Animator turn into facial animation?', o:['Only text','Video of a face, or an audio recording','Only motion capture suits','Images'], a:1, w:'Video or audio.'},
+  {q:'The hidden Mannequin stops animating when not visible. Fix?', o:['Make it visible','Set its anim tick option to always tick pose and refresh bones','Delete it','Use a montage'], a:1, w:'Hidden meshes may skip animation by default.'},
+  {q:'Biggest single cost to cut for background MetaHumans?', o:['Eye colour','Strand hair: use cards or meshes at distance','Skin tone','Name'], a:1, w:'Grooms are expensive.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Eyes that follow you
+
+Make the guide's eyes and head track the player, not only the body turning.
+
+<details>
+<summary>Show a solution</summary>
+
+In the body's Anim Blueprint, add a **Look At** node (or Control Rig with an aim, 5-4) on the head and neck bones, targeting a location variable. Set that variable from the Greeter's tick (the player's head location: `Player->GetPawnViewLocation()`), clamped so the head never turns more than about 60°. The face rig's eyes can follow with their own look-at controls, or the MetaHuman face Anim Blueprint's eye aim.
+</details>
+
+### 2. A short conversation
+
+After the greeting, the guide says two more lines if the player stays.
+
+<details>
+<summary>Show a solution</summary>
+
+Change the single montage and sound into an array of lines (a struct with face montage, sound, subtitle, from 3-8 data assets). Play line 0 on greet; bind to the voice's audio component **On Audio Finished** (or the montage's end) to play the next line, if the player is still within range; stop if they walk away. That's the beginning of a dialogue system.
+</details>
+
+### 3. Crowd of extras
+
+You need 30 people in a market square. What's your plan?
+
+<details>
+<summary>Show a solution</summary>
+
+Not 30 full MetaHumans. Use a few MetaHuman bodies at low LODs with card hair and baked-in clothing, varied by material instances (8-2) for skin and clothes; share one Anim Blueprint with simple idle and walk; tick them slowly with the Tick Throttle from 10-2; and only use full-detail MetaHumans for the two or three characters the player talks to. For very large crowds, look at Unreal's **Mass** crowd systems.
+</details>

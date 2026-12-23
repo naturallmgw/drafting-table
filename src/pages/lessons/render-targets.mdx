@@ -1,0 +1,334 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Render targets, post process and decals"
+sheet: l
+module: l8
+meta: about 4 hours · after 8-1, 8-2 and 4-4 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Some effects need a second view of the world or a change to the whole screen. You'll point a Scene Capture camera into a render target to make a live minimap and a working security monitor, use post process volumes and post process materials for colour, outlines through walls and a red low-health effect that pulses with every hit, and place decals for blood, scorch marks and bullet holes."
+video: rFaHuiVk5fY
+videoNote: "Synty Studios shows render targets and in-game cameras step by step. The second video, from Alamar's Dev Domain, builds a minimap and shows how to hide or show actors in the capture."
+more:
+  - 4clmzyF05W4
+buildsOn:
+  - health-damage
+next:
+  href: lessons/networking-basics/
+  label: "Next sheet: how Unreal networking works"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Second cameras and screen effects
+
+<Fig name="l8-render-targets" wide caption="A <b>Scene Capture 2D</b> is a camera that draws into a <b>Render Target</b> texture instead of the screen. Any material or widget can then show that texture: a minimap, a monitor, a mirror. <b>Post process</b> works the other way: it changes the final image of the main camera." />
+
+| Tool | Use for | Cost |
+|---|---|---|
+| Scene Capture 2D + Render Target | Minimaps, CCTV, mirrors, portals, 3D item previews | A whole extra scene render per capture |
+| Post Process Volume | Look of an area: exposure, colour grading, bloom, vignette | Small |
+| Post process material | Custom full-screen effects: outlines, damage, night vision | Depends on the material |
+| Custom Depth / Stencil | Marking objects for post effects (outlines, x-ray) | Small |
+| Decal | Projecting a material onto surfaces: marks, signs, dirt | Small each; many add up |
+
+<Callout kind="unity" title="Coming from Unity?">
+A Scene Capture writing to a Render Target ≈ a second Camera with a `RenderTexture` target. Post Process Volumes ≈ URP/HDRP Volumes; post process materials ≈ custom full-screen passes or renderer features. Decals ≈ URP/HDRP Decal Projectors.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A minimap
+
+<Code file="MinimapCapture.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "MinimapCapture.generated.h"
+
+class USceneCaptureComponent2D;
+class UTextureRenderTarget2D;
+
+// Place one in the level. It follows the player from above and draws into Target a few times a second.
+UCLASS()
+class MYGAME_API AMinimapCapture : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    AMinimapCapture();
+    virtual void Tick(float DeltaSeconds) override;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USceneCaptureComponent2D> Capture;
+    UPROPERTY(EditAnywhere, Category = "Minimap") TObjectPtr<UTextureRenderTarget2D> Target;
+    UPROPERTY(EditAnywhere, Category = "Minimap", meta = (Units = "cm")) float Height = 3000.f;
+    // How many centimetres of the world the map shows across.
+    UPROPERTY(EditAnywhere, Category = "Minimap", meta = (Units = "cm")) float ViewWidth = 4000.f;
+    UPROPERTY(EditAnywhere, Category = "Minimap") float CapturesPerSecond = 15.f;
+    UPROPERTY(EditAnywhere, Category = "Minimap") bool bRotateWithPlayer = true;
+
+private:
+    float SinceCapture = 0.f;
+};
+```
+</Code>
+
+<Code file="MinimapCapture.cpp" on="Source/MyGame/Private">
+```cpp
+#include "MinimapCapture.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "GameFramework/Pawn.h"
+#include "Kismet/GameplayStatics.h"
+
+AMinimapCapture::AMinimapCapture()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    Capture = CreateDefaultSubobject<USceneCaptureComponent2D>("Capture");
+    SetRootComponent(Capture);
+
+    Capture->ProjectionType = ECameraProjectionMode::Orthographic;   // a flat map, no perspective
+    Capture->bCaptureEveryFrame = false;                              // we decide when (performance)
+    Capture->bCaptureOnMovement = false;
+    Capture->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+    Capture->ShowFlags.SetFog(false);
+    Capture->ShowFlags.SetDynamicShadows(false);                     // shadows are costly and confuse maps
+}
+
+void AMinimapCapture::BeginPlay()
+{
+    Super::BeginPlay();
+    Capture->TextureTarget = Target;
+    Capture->OrthoWidth = ViewWidth;
+    SetActorRotation(FRotator(-90.f, 0.f, 0.f));                     // straight down
+}
+
+void AMinimapCapture::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    const APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
+    if (!Player || !Target)
+    {
+        return;
+    }
+    const FVector P = Player->GetActorLocation();
+    const float Yaw = bRotateWithPlayer ? Player->GetActorRotation().Yaw : 0.f;
+    SetActorLocationAndRotation(FVector(P.X, P.Y, P.Z + Height), FRotator(-90.f, Yaw, 0.f));
+
+    // 15 times a second looks smooth on a small map and costs a quarter of every-frame capture at 60 fps.
+    SinceCapture += DeltaSeconds;
+    if (SinceCapture >= 1.f / FMath::Max(CapturesPerSecond, 1.f))
+    {
+        SinceCapture = 0.f;
+        Capture->CaptureScene();
+    }
+}
+```
+</Code>
+
+<Steps title="Show it on the HUD">
+
+1. Content Browser: right-click > **Textures > Render Target**, `RT_Minimap`, size 512 × 512.
+2. Right-click `RT_Minimap` > **Create Material**; or make `M_Minimap` (domain **User Interface**) with the render target as a texture sample, multiplied by a circular mask (`RadialGradientExponential`) for a round map.
+3. In the HUD (7-1), add an **Image** with `M_Minimap` as its brush, 220 × 220 in a corner, and a small arrow image in its centre for the player.
+4. Place **Minimap Capture** in the level and set **Target** to `RT_Minimap`. Play: the map follows you and turns with you.
+5. Hide things from the map (the sky, roofs over interiors): add them to the capture's **Hidden Actors**, or use **Show Only Actors** with simple map icons (flat planes visible only to the capture).
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>A security camera and monitor
+
+<BP name="BP_SecurityCamera" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Create Render Target 2D|Width 512, Height 288', 'fn:Scene Capture → Set Texture Target', 'fn:Monitor Mesh → Create Dynamic Material Instance', 'fn:Set Texture Parameter Value|"Screen" = render target'],
+  ['ev:Timer every 0.1 s', 'fn:Capture Scene', 'fn:(optional) Rotate camera head slowly'],
+]} note="Each security camera makes its own render target at runtime, so you can place many with one Blueprint. The monitor material uses a <b>Texture Parameter</b> named Screen, plus a little scanline and noise for the CCTV look (8-1)." />
+
+Only capture when someone could see the monitor: switch the timer off when the player is far away or the monitor wasn't rendered recently (`WasRecentlyRendered`, 10-2). Every capture is another full scene render.
+
+## <span class="sec-tag">Step 3</span>Post process
+
+**Post Process Volume** (Place Actors > Volumes): everything inside it gets its settings, blended by **Blend Radius**. Tick **Infinite Extent (Unbound)** for the level-wide look. Useful settings: **Exposure** (min/max brightness for auto exposure), **Color Grading** (saturation, contrast, a LUT), **Bloom**, **Vignette**, **Chromatic Aberration**, **Film Grain**. A cave volume can be darker and bluer; an underwater volume green and blurry.
+
+**Post process materials** add your own effect. Make a material with **Material Domain: Post Process**, read **SceneTexture: PostProcessInput0** (the image so far), change it, output **Emissive Color**. Add it to a volume's or camera's **Post Process Materials** list.
+
+<Code file="LowHealthEffect.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "LowHealthEffect.generated.h"
+
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
+class UCameraComponent;
+
+// Add to the player. Needs a Health component (4-4) and a post process material with
+// scalar parameters "Intensity" (red edges, 0..1) and "Flash" (a brief red flash on each hit, 0..1).
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API ULowHealthEffect : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    ULowHealthEffect();
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditAnywhere, Category = "Effect") TObjectPtr<UMaterialInterface> EffectMaterial;
+    // The effect starts below this fraction of max health and is full at 0.
+    UPROPERTY(EditAnywhere, Category = "Effect", meta = (ClampMin = "0.05", ClampMax = "1")) float StartBelow = 0.4f;
+    UPROPERTY(EditAnywhere, Category = "Effect") float FlashFadeSpeed = 4.f;
+
+private:
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> Effect;
+    UPROPERTY() TObjectPtr<UCameraComponent> Camera;
+    float Flash = 0.f;
+
+    UFUNCTION()
+    void HandleHealthChanged(float NewHealth, float MaxHealth, float Delta);
+};
+```
+</Code>
+
+<Code file="LowHealthEffect.cpp" on="Source/MyGame/Private">
+```cpp
+#include "LowHealthEffect.h"
+#include "HealthComponent.h"
+#include "Camera/CameraComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+
+ULowHealthEffect::ULowHealthEffect()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+}
+
+void ULowHealthEffect::BeginPlay()
+{
+    Super::BeginPlay();
+    Camera = GetOwner()->FindComponentByClass<UCameraComponent>();
+    if (!Camera || !EffectMaterial)
+    {
+        return;
+    }
+    // A dynamic instance we can change every frame, added to this camera's own post process list.
+    Effect = UMaterialInstanceDynamic::Create(EffectMaterial, this);
+    Camera->PostProcessSettings.WeightedBlendables.Array.Add(FWeightedBlendable(1.f, Effect));
+    Effect->SetScalarParameterValue(TEXT("Intensity"), 0.f);
+    Effect->SetScalarParameterValue(TEXT("Flash"), 0.f);
+
+    if (UHealthComponent* Health = GetOwner()->FindComponentByClass<UHealthComponent>())
+    {
+        Health->OnHealthChanged.AddDynamic(this, &ULowHealthEffect::HandleHealthChanged);
+    }
+}
+
+void ULowHealthEffect::HandleHealthChanged(float NewHealth, float MaxHealth, float Delta)
+{
+    if (!Effect || MaxHealth <= 0.f)
+    {
+        return;
+    }
+    const float Fraction = NewHealth / MaxHealth;
+    const float Intensity = FMath::Clamp(1.f - Fraction / StartBelow, 0.f, 1.f);
+    Effect->SetScalarParameterValue(TEXT("Intensity"), Intensity);
+
+    // A built-in setting too: darker edges as health drops.
+    Camera->PostProcessSettings.bOverride_VignetteIntensity = true;
+    Camera->PostProcessSettings.VignetteIntensity = 0.4f + 0.8f * Intensity;
+
+    if (Delta < 0.f)
+    {
+        Flash = 1.f;                     // took damage: flash, then fade in Tick
+    }
+}
+
+void ULowHealthEffect::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    if (Effect && Flash > 0.f)
+    {
+        Flash = FMath::Max(0.f, Flash - DeltaTime * FlashFadeSpeed);
+        Effect->SetScalarParameterValue(TEXT("Flash"), Flash);
+    }
+}
+```
+</Code>
+
+<Steps title="The effect material">
+
+1. New material `PP_LowHealth`, **Material Domain: Post Process**, **Blendable Location: Before Tonemapping**.
+2. `SceneTexture: PostProcessInput0` (Color) is the screen. A `RadialGradientExponential` (inverted: `1 − x`) gives 0 in the centre, 1 at the edges.
+3. Edge red: `Lerp(Screen, Screen × (1, 0.2, 0.2), EdgeMask × Intensity)`. Add `Flash × 0.3` to the red channel over the whole screen. Make `Intensity` and `Flash` scalar parameters. For a pulse, multiply the edge mask by `0.8 + 0.2 × sin(Time × 6)`.
+4. Add **Low Health Effect** to the player character with `PP_LowHealth`. Take damage (the `Hurt` cheat from 10-3 helps): a flash on each hit, red edges creeping in below 40%.
+
+</Steps>
+
+**Outlines through walls:** tick **Render CustomDepth Pass** on an enemy's mesh. A post process material compares **SceneTexture: CustomDepth** with **SceneDepth**: where custom depth exists and is behind scene depth, the enemy is hidden behind something; draw an outline or tint there. Turn it on per enemy with `SetRenderCustomDepth(true)` (for example while the player holds a scan ability).
+
+## <span class="sec-tag">Step 4</span>Decals
+
+- A **decal material** has **Material Domain: Deferred Decal**; its colour, roughness and normal are projected onto whatever surfaces are inside the decal's box.
+- Place a **Decal Actor** for fixed marks: dirt, posters, road markings, puddles.
+- Spawn them in gameplay with `UGameplayStatics::SpawnDecalAtLocation(this, Material, Size, Location, Rotation, LifeSpan)`: bullet holes (4-5 used this), blood under a ragdoll (5-6), scorch marks after an explosion (4-6).
+- Set a **Fade Screen Size** and a life span so hundreds of decals don't pile up, and keep them off characters with **Receives Decals** unticked on skeletal meshes.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Minimap is black | No target set, or capture never called | Set Target; `CaptureScene` runs (or bCaptureEveryFrame) |
+| Minimap too dark or too bright | Capturing HDR scene colour, or auto exposure differs | `SCS_FinalColorLDR`, or adjust the capture's post process |
+| Frame rate drops with several monitors | Each capture renders the whole scene | Lower resolution, fewer captures per second, capture only when visible |
+| Post process material has no effect | Not added to a volume or camera, or volume not unbound | Add it; tick Infinite Extent or stand inside |
+| Effect too strong at full health | Intensity formula | Clamp; start below a fraction (StartBelow) |
+| Decals appear on the player | Skeletal mesh receives decals | Untick Receives Decals |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does a Scene Capture 2D do?', o:['Takes screenshots to disk','Renders the scene from its viewpoint into a render target texture','Records video','Captures input'], a:1, w:'A camera into a texture.'},
+  {q:'Why capture the minimap 15 times a second instead of every frame?', o:['It looks better','Each capture is a full extra scene render: fewer captures cost less','Required by Unreal','Render targets can\'t update every frame'], a:1, w:'Cost scales with captures.'},
+  {q:'A post process material reads PostProcessInput0. What is that?', o:['The depth buffer','The rendered image so far','The UI','A texture asset'], a:1, w:'It\'s the screen before your effect.'},
+  {q:'How can enemies be outlined through walls?', o:['Bigger meshes','Render them into Custom Depth and compare it with scene depth in a post process material','Turn off walls','Decals'], a:1, w:'Custom depth marks them.'},
+  {q:'Which material domain do decals use?', o:['Surface','Post Process','Deferred Decal','User Interface'], a:2, w:'Decals project a deferred decal material.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Enemy dots on the map
+
+Show enemies as red dots on the minimap, but not their real meshes.
+
+<details>
+<summary>Show a solution</summary>
+
+Give each enemy a small flat red plane (or a sprite) above its head, with **Visible in Scene Capture Only** ticked (and *Hidden in Scene Capture* off), so only map captures see it. Meanwhile add the enemy's skeletal mesh to the capture's hidden components, or simply let the top-down view show the dot above the mesh. Same trick for objective markers.
+</details>
+
+### 2. A mirror
+
+Make a bathroom mirror.
+
+<details>
+<summary>Show a solution</summary>
+
+A Scene Capture behind the mirror surface, positioned by reflecting the player's camera across the mirror plane every frame (mirror the camera location through the plane, mirror its direction), capturing into a render target shown on the mirror mesh, flipped horizontally in the material. It's an extra scene render, so keep the target small. For shiny floors and glossy mirrors, Lumen reflections or a **Planar Reflection** actor may be enough without any code.
+</details>
+
+### 3. Night vision
+
+Add a toggle that turns the screen green and bright.
+
+<details>
+<summary>Show a solution</summary>
+
+A post process material: take `PostProcessInput0`, convert to brightness (`dot` with 0.3, 0.59, 0.11), multiply by a gain parameter, tint green, add noise and a vignette. Add it to the camera's blendables at weight 0, and on the toggle set the weight to 1 (or lerp it), plus raise **Exposure** (Exposure Compensation) through the camera's post process settings. Pair it with a sound and a battery that drains, for gameplay.
+</details>
