@@ -1,0 +1,368 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Physics play: grabbing, constraints and destruction"
+sheet: g
+module: g12
+meta: about 4 hours · after 1-5 and 4-5 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Physics makes a world feel touchable. You'll build a grab tool that picks up objects with a soft spring and throws them, join bodies with physics constraints to make hinged doors and a rope bridge that swings when you cross it, and break things apart with Chaos destruction: fracture a mesh in the editor, then shatter it with a gunshot or an explosion."
+video: cMV2wPywDzI
+videoNote: "Crazedmonkey231 picks up and places objects with a Physics Handle. The second video, from Crawford Terrace Studios, is a beginner's start to Chaos destruction and Fracture Mode."
+more:
+  - IVrhBJgOV-g
+next:
+  href: lessons/skeletal-meshes/
+  label: "Next sheet: skeletal meshes and sockets"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Hold, hinge and break
+
+<Fig name="g12-physics" wide caption="A <b>Physics Handle</b> holds an object with a soft spring, so it still bumps into things. <b>Constraints</b> join two bodies (or a body and the world) and limit how they may move: a hinge, a chain, a rope bridge. <b>Chaos destruction</b> uses a mesh fractured in the editor; enough strain breaks the bonds between pieces." />
+
+| Tool | Use for | Unity equivalent |
+|---|---|---|
+| `UPhysicsHandleComponent` | Carrying physics objects | A spring joint to a kinematic target |
+| `UPhysicsConstraintComponent` | Hinges, chains, ropes, ragdoll joints | `HingeJoint`, `ConfigurableJoint` |
+| Cable component (plugin) | A rope that looks right; can attach ends | Line Renderer with verlet maths |
+| Geometry Collection | A pre-fractured mesh that breaks | Third-party fracture tools |
+| Field System | Forces, strain and anchors applied in an area | — |
+
+## <span class="sec-tag">Step 1</span>A grab tool
+
+<Code file="GrabberComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "GrabberComponent.generated.h"
+
+class UPhysicsHandleComponent;
+class UPrimitiveComponent;
+
+// Add to the player. Bind Grab to E (or a trigger) and Throw to the fire button while holding.
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UGrabberComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UGrabberComponent();
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+    UFUNCTION(BlueprintCallable, Category = "Grab") void GrabOrDrop();
+    UFUNCTION(BlueprintCallable, Category = "Grab") void Throw();
+    UFUNCTION(BlueprintPure, Category = "Grab") bool IsHolding() const;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditAnywhere, Category = "Grab", meta = (Units = "cm")) float Reach = 400.f;
+    UPROPERTY(EditAnywhere, Category = "Grab", meta = (Units = "cm")) float HoldDistance = 220.f;
+    UPROPERTY(EditAnywhere, Category = "Grab", meta = (Units = "kg")) float MaxMass = 150.f;
+    UPROPERTY(EditAnywhere, Category = "Grab", meta = (Units = "cm/s")) float ThrowSpeed = 1500.f;
+
+private:
+    UPROPERTY() TObjectPtr<UPhysicsHandleComponent> Handle;
+
+    bool GetView(FVector& Location, FVector& Direction) const;
+};
+```
+</Code>
+
+<Code file="GrabberComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GrabberComponent.h"
+#include "PhysicsEngine/PhysicsHandleComponent.h"
+#include "Components/PrimitiveComponent.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/Controller.h"
+#include "Engine/World.h"
+
+UGrabberComponent::UGrabberComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+}
+
+void UGrabberComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    // A component can't CreateDefaultSubobject another component on its owner, so make the handle at runtime.
+    Handle = NewObject<UPhysicsHandleComponent>(GetOwner(), TEXT("GrabHandle"));
+    Handle->RegisterComponent();
+    Handle->SetLinearStiffness(750.f);      // softer = the object lags and swings more
+    Handle->SetLinearDamping(200.f);
+    Handle->SetInterpolationSpeed(50.f);
+}
+
+bool UGrabberComponent::GetView(FVector& Location, FVector& Direction) const
+{
+    const APawn* Pawn = Cast<APawn>(GetOwner());
+    const AController* C = Pawn ? Pawn->GetController() : nullptr;
+    if (!C)
+    {
+        return false;
+    }
+    FRotator Rotation;
+    C->GetPlayerViewPoint(Location, Rotation);
+    Direction = Rotation.Vector();
+    return true;
+}
+
+bool UGrabberComponent::IsHolding() const
+{
+    return Handle && Handle->GetGrabbedComponent() != nullptr;
+}
+
+void UGrabberComponent::GrabOrDrop()
+{
+    if (IsHolding())
+    {
+        Handle->ReleaseComponent();
+        return;
+    }
+    FVector ViewLoc, ViewDir;
+    if (!GetView(ViewLoc, ViewDir))
+    {
+        return;
+    }
+    // Start the trace at the pawn's distance from the camera, so third person works too.
+    const float Behind = FVector::Dist(ViewLoc, GetOwner()->GetActorLocation());
+    FHitResult Hit;
+    FCollisionQueryParams Params(TEXT("Grab"), false, GetOwner());
+    if (!GetWorld()->LineTraceSingleByChannel(Hit, ViewLoc, ViewLoc + ViewDir * (Behind + Reach), ECC_Visibility, Params))
+    {
+        return;
+    }
+    UPrimitiveComponent* Target = Hit.GetComponent();
+    if (!Target || !Target->IsSimulatingPhysics() || Target->GetMass() > MaxMass)
+    {
+        return;                                // static, or too heavy to lift
+    }
+    Target->WakeAllRigidBodies();
+    Handle->GrabComponentAtLocationWithRotation(Target, NAME_None, Target->GetCenterOfMass(),
+                                                Target->GetComponentRotation());
+}
+
+void UGrabberComponent::Throw()
+{
+    if (!IsHolding())
+    {
+        return;
+    }
+    FVector ViewLoc, ViewDir;
+    GetView(ViewLoc, ViewDir);
+    UPrimitiveComponent* Held = Handle->GetGrabbedComponent();
+    Handle->ReleaseComponent();
+    // bVelChange = true: the same speed whatever the mass (a velocity change, not a force).
+    Held->AddImpulse(ViewDir * ThrowSpeed, NAME_None, true);
+}
+
+void UGrabberComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    FVector ViewLoc, ViewDir;
+    if (IsHolding() && GetView(ViewLoc, ViewDir))
+    {
+        const float Behind = FVector::Dist(ViewLoc, GetOwner()->GetActorLocation());
+        Handle->SetTargetLocation(ViewLoc + ViewDir * (Behind + HoldDistance));
+    }
+}
+```
+</Code>
+
+The handle is a spring, not a teleport: a held crate still collides with walls and swings when you turn quickly, which is what makes it feel physical. If a held object pushes the player around, set the player's capsule to **ignore** the *PhysicsBody* channel while holding (or put props on their own channel).
+
+## <span class="sec-tag">Step 2</span>Constraints: a rope bridge
+
+A rope bridge is a chain of planks, each joined to the next by a constraint with a little swing allowed. The two end constraints join the first and last planks to the **world** (a null component).
+
+<Code file="RopeBridge.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "RopeBridge.generated.h"
+
+class UStaticMesh;
+class UStaticMeshComponent;
+class UPhysicsConstraintComponent;
+
+// Builds a swinging plank bridge along the actor's forward (X) axis when play starts.
+UCLASS()
+class MYGAME_API ARopeBridge : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ARopeBridge();
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USceneComponent> Root;
+    UPROPERTY(EditAnywhere, Category = "Bridge") TObjectPtr<UStaticMesh> PlankMesh;   // about 60 × 200 × 5 cm
+    UPROPERTY(EditAnywhere, Category = "Bridge", meta = (ClampMin = "2")) int32 PlankCount = 12;
+    UPROPERTY(EditAnywhere, Category = "Bridge", meta = (Units = "cm")) float PlankSpacing = 65.f;
+    UPROPERTY(EditAnywhere, Category = "Bridge", meta = (Units = "deg")) float SwingLimit = 20.f;
+    UPROPERTY(EditAnywhere, Category = "Bridge", meta = (Units = "kg")) float PlankMass = 15.f;
+
+private:
+    UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Planks;
+    UPROPERTY() TArray<TObjectPtr<UPhysicsConstraintComponent>> Joints;
+
+    void Join(UPrimitiveComponent* A, UPrimitiveComponent* B, const FVector& At);
+};
+```
+</Code>
+
+<Code file="RopeBridge.cpp" on="Source/MyGame/Private">
+```cpp
+#include "RopeBridge.h"
+#include "Components/StaticMeshComponent.h"
+#include "PhysicsEngine/PhysicsConstraintComponent.h"
+
+ARopeBridge::ARopeBridge()
+{
+    Root = CreateDefaultSubobject<USceneComponent>("Root");
+    SetRootComponent(Root);
+}
+
+void ARopeBridge::BeginPlay()
+{
+    Super::BeginPlay();
+    if (!PlankMesh)
+    {
+        return;
+    }
+    const FVector Start = GetActorLocation();
+    const FVector Along = GetActorForwardVector() * PlankSpacing;
+
+    for (int32 i = 0; i < PlankCount; ++i)
+    {
+        UStaticMeshComponent* Plank = NewObject<UStaticMeshComponent>(this);
+        Plank->SetStaticMesh(PlankMesh);
+        Plank->SetWorldLocationAndRotation(Start + Along * (i + 1), GetActorRotation());
+        Plank->SetCollisionProfileName(TEXT("PhysicsActor"));
+        Plank->RegisterComponent();
+        Plank->SetMassOverrideInKg(NAME_None, PlankMass, true);
+        Plank->SetSimulatePhysics(true);
+        Planks.Add(Plank);
+    }
+
+    // World → first plank, plank → plank, last plank → world. Joints sit halfway between planks.
+    Join(nullptr, Planks[0], Start + Along * 0.5f);
+    for (int32 i = 1; i < Planks.Num(); ++i)
+    {
+        Join(Planks[i - 1], Planks[i], Start + Along * (i + 0.5f));
+    }
+    Join(Planks.Last(), nullptr, Start + Along * (PlankCount + 0.5f));
+}
+
+void ARopeBridge::Join(UPrimitiveComponent* A, UPrimitiveComponent* B, const FVector& At)
+{
+    UPhysicsConstraintComponent* Joint = NewObject<UPhysicsConstraintComponent>(this);
+    Joint->SetWorldLocation(At);
+    Joint->RegisterComponent();
+
+    // Linear motion stays locked (the default): planks can't pull apart. Allow some swing and twist.
+    Joint->SetAngularSwing1Limit(EAngularConstraintMotion::ACM_Limited, SwingLimit);
+    Joint->SetAngularSwing2Limit(EAngularConstraintMotion::ACM_Limited, SwingLimit);
+    Joint->SetAngularTwistLimit(EAngularConstraintMotion::ACM_Limited, SwingLimit * 0.5f);
+
+    // A null component means "the world": that end is pinned in place.
+    Joint->SetConstrainedComponents(A, NAME_None, B, NAME_None);
+    Joints.Add(Joint);
+}
+```
+</Code>
+
+<Steps title="Cross the bridge">
+
+1. Build. Place a **Rope Bridge** between two cliffs, X pointing across; pick a plank mesh (a scaled cube works). Plank Count × Spacing should be about the gap.
+2. Play and walk across: it dips under you and swings. Raise **Swing Limit** for a wilder bridge, raise **Plank Mass** for a steadier one.
+3. Turn on **Show > Collision** in the viewport (or type `show collision` in the console while playing) to see the bodies.
+4. A **hinged door** is the same idea with one constraint: door mesh on one side, the world (null) on the other, angular **Swing1** *Free* or limited to 100°, Swing2 and Twist *Locked*.
+
+</Steps>
+
+## <span class="sec-tag">Step 3</span>Chaos destruction
+
+<Steps title="Fracture a crate">
+
+1. Place a crate mesh. Switch the editor to **Fracture Mode** (modes menu, top left), select the crate, **New** under *Generate* to make a **Geometry Collection**, saved as an asset.
+2. Pick **Uniform** or **Voronoi** fracture, 15–30 pieces, **Fracture**. For layered breaking (big chunks first, then small), select the new pieces and fracture again: that adds a level.
+3. On the placed Geometry Collection actor, set **Damage Threshold** values per level (lower = breaks easier) and keep **Enable Damage from Collision** on.
+4. Play: shoot it with the projectile from 4-6 or drop it from a height: it breaks along the cuts.
+5. Small pieces piling up cost performance: enable **Remove on Sleep** or **Remove on Break** with a timer in the Geometry Collection's settings.
+
+</Steps>
+
+To break things with the hitscan rifle (4-5), which hits without a physical object, apply strain with a **field**:
+
+<BP name="BP_BreakField (from FieldSystemActor)" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Make Radial Falloff|Magnitude 500000, Radius 120', 'fn:Apply Physics Field (Field System Component)|Target: External Cluster Strain, Field: falloff', 'fn:Delay|0.1 → Destroy Actor'],
+]} note="Spawn this at the hit location from the rifle's hit code. The field adds strain to every Geometry Collection piece inside the radius; when it passes the damage threshold, the piece breaks off. A second field with <b>Linear Velocity</b> or <b>Radial Vector</b> can push the pieces away." />
+
+<Callout kind="tip" title="Destruction and gameplay">
+Broken pieces are physics bodies: they block paths and can trap players. Keep big fractures for set pieces, use **Remove on Sleep** for clutter, and remember that a navmesh (6-1) doesn't know about debris unless you use dynamic navigation.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Grab does nothing | Target doesn't simulate physics, or is heavier than MaxMass | Tick **Simulate Physics**; raise MaxMass |
+| Held object flies off wildly | Stiffness too high for its mass | Lower Linear Stiffness, raise damping |
+| Player stands on a held crate and flies | The crate pushes the capsule | Ignore PhysicsBody on the capsule while holding |
+| Bridge falls down | End constraints joined to nothing because a plank failed | Check PlankMesh is set; constraints after planks register |
+| Bridge explodes on start | Planks overlap each other | Spacing larger than the plank's length |
+| Geometry Collection never breaks | Thresholds too high, or no strain applied | Lower Damage Threshold; use a field for traces |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does a Physics Handle feel better than attaching the object to the camera?', o:['It\'s faster','The object stays a physics body on a spring, so it still collides and swings','It\'s required','It saves memory'], a:1, w:'A spring keeps physics in the loop.'},
+  {q:'What does passing nullptr as one constrained component do?', o:['Crashes','Constrains the other body to the world','Disables the constraint','Picks the root component'], a:1, w:'Null = the world.'},
+  {q:'AddImpulse with bVelChange true means…', o:['A force over time','An instant velocity change that ignores mass','Gravity off','A torque'], a:1, w:'Same throw speed for light and heavy objects.'},
+  {q:'How do you break a Geometry Collection with a line-trace gun?', o:['ApplyDamage','Apply strain with a field at the hit point','Set Simulate Physics','Destroy the actor'], a:1, w:'Fields add strain; traces have no mass to collide.'},
+  {q:'A door that swings one way up to 100° needs…', o:['All axes free','One swing axis limited to 100°, the other swing and twist locked','Linear limits only','A Physics Handle'], a:1, w:'A hinge has one free axis.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Rotate while holding
+
+Let the player rotate the held object with the mouse wheel.
+
+<details>
+<summary>Show a solution</summary>
+
+Keep a `FRotator HeldRotation` set from the object's rotation when grabbed. Bind the mouse wheel to add ±15° yaw to it. In Tick, call `Handle->SetTargetLocationAndRotation(Location, HeldRotation)` instead of `SetTargetLocation`. The handle needs its rotation constraint on (it is by default; `bRotationConstrained` in the handle's settings).
+</details>
+
+### 2. A wrecking ball
+
+Hang a heavy ball on a chain from the ceiling, and let the player push it into a wall that shatters.
+
+<details>
+<summary>Show a solution</summary>
+
+Reuse the bridge idea vertically: 6 chain links joined by constraints, the top one joined to the world, a 500 kg sphere at the bottom joined to the last link. Fracture the wall into a Geometry Collection with **Enable Damage from Collision** and a modest threshold. A heavy, fast ball produces enough collision strain to break it, no field needed. Push the ball with the grab tool's throw, or an impulse on a key.
+</details>
+
+### 3. Explosive barrels
+
+Barrels that, when shot, explode, push nearby physics objects and break nearby destructibles.
+
+<details>
+<summary>Show a solution</summary>
+
+From 4-6: on death, `ApplyRadialDamage` for health, plus a radial impulse (`URadialForceComponent::FireImpulse`) for physics bodies. Spawn the break field above, with a larger radius, for Geometry Collections, and a Niagara explosion (8-5) and sound (8-7). Chain reactions happen naturally when a barrel's radial damage reaches another barrel.
+</details>

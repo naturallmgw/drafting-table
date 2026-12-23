@@ -108,6 +108,7 @@ public:
     void SetIgnoreMoveInput(bool b); void SetIgnoreLookInput(bool b); void ResetIgnoreInputFlags(); virtual void GetPlayerViewPoint(FVector& L, FRotator& R) const; APawn* GetPawnOrSpectator_Dummy() const;
     virtual void StopMovement();
 };
+enum EViewTargetBlendFunction { VTBlend_Linear, VTBlend_Cubic, VTBlend_EaseIn, VTBlend_EaseOut, VTBlend_PreBlended, VTBlend_MAX };
 class APlayerController : public AController {
 public:
     TObjectPtr<APlayerCameraManager> PlayerCameraManager; bool bShowMouseCursor = false; bool bEnableClickEvents = false; bool bEnableMouseOverEvents = false; class ULocalPlayer* GetLocalPlayer() const; TObjectPtr<UPlayer> Player;
@@ -115,7 +116,7 @@ public:
     void SetInputMode(const FInputModeGameOnly& M); void SetInputMode(const FInputModeUIOnly& M); void SetInputMode(const FInputModeGameAndUI& M);
     void SetPause(bool b); bool IsPaused() const; void ClientTravel(const FString& URL, int TravelType, bool bSeamless = false); void ConsoleCommand(const FString& C, bool bWriteToLog = true);
     bool GetHitResultUnderCursor(ECollisionChannel C, bool bComplex, FHitResult& Out) const; bool DeprojectMousePositionToWorld(FVector& L, FVector& D) const; bool ProjectWorldLocationToScreen(FVector W, FVector2D& S, bool bRelative = false) const; bool GetMousePosition(float& X, float& Y) const; void GetViewportSize(int32& X, int32& Y) const;
-    void SetCinematicMode(bool bInCinematicMode, bool bHidePlayer, bool bAffectsHUD, bool bAffectsMovement, bool bAffectsTurning); void SetViewTargetWithBlend(AActor* T, float Blend = 0, int Func = 0, float Exp = 0, bool bLock = false); void ClientStartCameraShake(TSubclassOf<UCameraShakeBase> S, float Scale = 1.f); AHUD* GetHUD() const; template <typename T> T* GetHUD() const;
+    void SetCinematicMode(bool bInCinematicMode, bool bHidePlayer, bool bAffectsHUD, bool bAffectsMovement, bool bAffectsTurning); void SetViewTargetWithBlend(AActor* T, float Blend = 0, EViewTargetBlendFunction Func = VTBlend_Linear, float Exp = 0, bool bLock = false); void ClientStartCameraShake(TSubclassOf<UCameraShakeBase> S, float Scale = 1.f); AHUD* GetHUD() const; template <typename T> T* GetHUD() const;
     void FlushPressedKeys(); bool IsInputKeyDown(FKey K) const; bool WasInputKeyJustPressed(FKey K) const; void PlayDynamicForceFeedback(float Intensity, float Duration, bool L1, bool L2, bool R1, bool R2);
     virtual void ClientRestart(APawn* P); virtual void ServerRestartPlayer(); void ClientReturnToMainMenuWithTextReason(const FText& R);
 };

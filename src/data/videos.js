@@ -101,4 +101,9 @@ export const VIDEOS = {
   gS4STz2IzgE: { title: "How Do I Know If Something Is Facing Me in UE5? (Dot Product)", channel: "Mighty Knight's Forge", handle: '@MightyKnightsForge', length: '', checked: '2026-12-23' },
   "Pz-t9i0tuQE": { title: "UE5 C++ 53 - How To Async Latent Action Blueprint Node With C++? - Unreal Tutorial CPP Function BP", channel: "Alex Quevillon [En]", handle: '@AlexQuevillonEn', length: '', checked: '2026-12-23' },
   TpDj__0ewXA: { title: "UE4/UE5 How to using multi thread (with C++) (using NonAbandonableTask, AsyncTask)", channel: "LP D", handle: '@lpd5710', length: '', checked: '2026-12-23' },
+  "Srv3z12RV-0": { title: "Create a Driving Vehicle in Unreal Engine", channel: "jourverse", handle: '@jourverse', length: '', checked: '2026-12-23' },
+  "SFbDvhUz-0o": { title: "Unreal Engine 5 Car Movement Tutorial Driving, Steering & Braking Chaos Vehicles (Part 3)", channel: "GameDevMan", handle: '@GameDevMan', length: '', checked: '2026-12-23' },
+  MSSPIU7FjIU: { title: "How To Make A Enemy Targeting System In Unreal Engine 5 ( Toggle Lock On & Switch Between Targets )", channel: "Unreal University", handle: '@UnrealUniversity', length: '', checked: '2026-12-23' },
+  cMV2wPywDzI: { title: "How To Pickup Objects Using A Physics Handle To Go Building In UE 5", channel: "Crazedmonkey231", handle: '@crazedmonkey231', length: '', checked: '2026-12-23' },
+  "IVrhBJgOV-g": { title: "Unreal Engine 5.7 - Chaos Destruction for Beginners - Part 1: The Basics", channel: "Crawford Terrace Studios", handle: '@CrawfordTerraceStudios-CTS', length: '', checked: '2026-12-23' },
 };

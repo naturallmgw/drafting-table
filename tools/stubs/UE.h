@@ -478,7 +478,7 @@ public:
     T* operator->() const { return P; } T& operator*() const { return *P; } operator T*() const { return P; } T* Get() const { return P; }
     explicit operator bool() const { return P != nullptr; }
 };
-template <typename T> class TWeakObjectPtr {
+template <typename T> class TWeakObjectPtr { public: bool IsStale() const;
 public:
     T* P = nullptr;
     TWeakObjectPtr() {} TWeakObjectPtr(T* p) : P(p) {} TWeakObjectPtr(const TObjectPtr<T>& p) : P(p.P) {}
@@ -509,6 +509,8 @@ template <typename T> T* ExactCast(UObject* o);
 bool IsValid(const UObject* o);
 template <typename T> bool IsValid(const TObjectPtr<T>& o) { return IsValid((const UObject*)o.P); }
 template <typename T> T* NewObject(UObject* Outer = (UObject*)GetTransientPackage(), UClass* C = nullptr, FName Name = NAME_None, EObjectFlags F = RF_NoFlags);
+template <typename T> T* NewObject(UObject* Outer, FName Name, EObjectFlags F = RF_NoFlags);
+template <typename T> T* NewObject(UObject* Outer, const char* Name, EObjectFlags F = RF_NoFlags);
 template <typename T> T* GetMutableDefault(); template <typename T> const T* GetDefault();
 template <typename T> T* LoadObject(UObject* Outer, const TCHAR* Path);
 template <typename T> T* FindObject(UObject* Outer, const TCHAR* Name);
@@ -780,7 +782,7 @@ public:
     class UMaterialInstanceDynamic* CreateDynamicMaterialInstance(int32 Index, UMaterialInterface* Source = nullptr, FName Name = NAME_None);
     void SetCustomDepthStencilValue(int32 V); void SetRenderCustomDepth(bool b); void SetCastShadow(bool b);
     void SetScalarParameterValueOnMaterials(FName P, float V); void SetVectorParameterValueOnMaterials(FName P, const FVector& V);
-    void IgnoreActorWhenMoving(AActor* A, bool b); void PutRigidBodyToSleep(FName Bone = NAME_None); void WakeRigidBody(FName Bone = NAME_None);
+    void IgnoreActorWhenMoving(AActor* A, bool b); virtual void WakeAllRigidBodies(); FVector GetCenterOfMass(FName Bone = NAME_None) const; void PutRigidBodyToSleep(FName Bone = NAME_None); void WakeRigidBody(FName Bone = NAME_None);
     bool CanCharacterStepUpOn = true; void SetCanEverAffectNavigation(bool b);
 };
 class UShapeComponent : public UPrimitiveComponent { public: void SetLineThickness(float t); FColor ShapeColor; void SetHiddenInGame(bool b, bool bPropagate = false); };

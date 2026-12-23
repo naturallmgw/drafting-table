@@ -1,0 +1,406 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Vehicles with Chaos"
+sheet: g
+module: g10
+meta: about 4 hours · after 4-2 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Unreal ships with a full vehicle system, Chaos Vehicles: engine, gears, suspension, tyres and differential, all simulated by the physics engine. You'll set up a car from a skeletal mesh, tune how it drives, write the pawn in C++ with Enhanced Input and a chase camera, give each surface its own grip so gravel and mud feel different from tarmac, and finish with checkpoints and a lap timer: the start of a rally game."
+video: Srv3z12RV-0
+videoNote: "jourverse sets up a drivable Chaos vehicle from scratch. The second video, from GameDevMan, covers driving, steering and braking input in more detail."
+more:
+  - SFbDvhUz-0o
+next:
+  href: lessons/cameras/
+  label: "Next: cameras, shakes and lock-on"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>What makes a Chaos car
+
+<Fig name="g10-vehicles" wide caption="The car is a <b>Wheeled Vehicle Pawn</b> with a skeletal mesh (one bone per wheel) and a <b>Chaos Wheeled Vehicle Movement Component</b> holding the engine, gears and differential. Each axle uses a <b>wheel class</b> with its radius, suspension, steering and friction. At runtime you can read each wheel's contact and the surface under it." />
+
+| Piece | What it is | Typical start |
+|---|---|---|
+| Skeletal mesh | Body plus one bone per wheel, X forward | The **Vehicle** template's SportsCar or OffroadCar |
+| Physics asset | Collision for the body only (wheels are raycasts/sweeps) | One or two boxes |
+| Wheel classes | `UChaosVehicleWheel` Blueprints, one per axle | Front: steers; rear: handbrake |
+| Movement component | Engine torque curve, max RPM, gears, differential | Defaults from the template, then tune |
+| Animation Blueprint | **Wheel Controller** node turns and bounces wheel bones | Copy from the template |
+
+<Callout kind="unity" title="Coming from Unity?">
+This is Unity's `WheelCollider` setup, done for you as one component: engine, gearbox and differential included. Friction is shaped by a friction multiplier and tyre settings instead of Unity's forward and sideways friction curves. Like Unity, Unreal's car is a rigid body; unlike Unity, Unreal's units are centimetres and kilograms.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Get a car driving
+
+<Steps title="From the template">
+
+1. Easiest: add the **Vehicle** template to your project (**Add > Add Feature or Content Pack > Vehicle**), or create a new project from it to borrow its car. Either way, the **Chaos Vehicles** plugin must be enabled (**Edit > Plugins**).
+2. In your `Build.cs`, add `"ChaosVehicles"` and `"PhysicsCore"` to `PublicDependencyModuleNames`.
+3. Look at the template's car Blueprint: **Mesh** (skeletal), **Vehicle Movement Component**, **Wheel Setups** (each wheel class bound to a bone), and the wheel Blueprints `BP_FrontWheel`, `BP_RearWheel`.
+4. Drive it. Then change one thing at a time: **Max Torque** in the Engine section, **Suspension Max Raise/Drop** in the wheel classes, **Max Steer Angle** on the front wheels. Feel the difference.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>The car in C++
+
+<Code file="RallyCar.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "WheeledVehiclePawn.h"
+#include "InputActionValue.h"
+#include "RallyCar.generated.h"
+
+class USpringArmComponent;
+class UCameraComponent;
+class UInputMappingContext;
+class UInputAction;
+class UPhysicalMaterial;
+class UChaosWheeledVehicleMovementComponent;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLapFinished, float, LapSeconds, float, BestSeconds);
+
+UCLASS()
+class MYGAME_API ARallyCar : public AWheeledVehiclePawn
+{
+    GENERATED_BODY()
+
+public:
+    ARallyCar();
+    virtual void Tick(float DeltaSeconds) override;
+    virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+
+    UFUNCTION(BlueprintPure, Category = "Rally") float GetSpeedKmh() const;
+    UFUNCTION(BlueprintPure, Category = "Rally") int32 GetGear() const;
+    UFUNCTION(BlueprintPure, Category = "Rally") float GetCurrentLapSeconds() const;
+    UFUNCTION(BlueprintPure, Category = "Rally") float GetBestLapSeconds() const { return BestLap; }
+
+    // Called by checkpoint gates. Index 0 is the start/finish line.
+    void PassCheckpoint(int32 Index, int32 Total);
+
+    UPROPERTY(BlueprintAssignable, Category = "Rally") FOnLapFinished OnLapFinished;
+
+protected:
+    virtual void NotifyControllerChanged() override;
+
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USpringArmComponent> CameraArm;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UCameraComponent> ChaseCamera;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputMappingContext> DrivingContext;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> ThrottleAction;   // axis 0..1
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> BrakeAction;      // axis 0..1
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> SteerAction;      // axis -1..1
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> HandbrakeAction;  // button
+
+    // Grip per surface: physical material → friction multiplier. Missing surfaces use 1.
+    UPROPERTY(EditAnywhere, Category = "Rally") TMap<TObjectPtr<UPhysicalMaterial>, float> SurfaceGrip;
+
+private:
+    UChaosWheeledVehicleMovementComponent* Chaos() const;
+
+    void Throttle(const FInputActionValue& Value);
+    void Brake(const FInputActionValue& Value);
+    void Steer(const FInputActionValue& Value);
+    void HandbrakeOn();
+    void HandbrakeOff();
+
+    void UpdateSurfaceGrip();
+
+    int32 NextCheckpoint = 0;
+    bool bLapRunning = false;
+    double LapStart = 0.0;
+    float BestLap = 0.f;
+};
+```
+</Code>
+
+<Code file="RallyCar.cpp" on="Source/MyGame/Private">
+```cpp
+#include "RallyCar.h"
+#include "ChaosWheeledVehicleMovementComponent.h"
+#include "Camera/CameraComponent.h"
+#include "GameFramework/SpringArmComponent.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
+#include "GameFramework/PlayerController.h"
+#include "Engine/LocalPlayer.h"
+#include "Engine/World.h"
+
+ARallyCar::ARallyCar()
+{
+    PrimaryActorTick.bCanEverTick = true;
+
+    CameraArm = CreateDefaultSubobject<USpringArmComponent>("CameraArm");
+    CameraArm->SetupAttachment(GetMesh());
+    CameraArm->TargetArmLength = 650.f;
+    CameraArm->SocketOffset = FVector(0.f, 0.f, 180.f);
+    CameraArm->bEnableCameraLag = true;              // the camera trails a little: a sense of speed
+    CameraArm->CameraLagSpeed = 6.f;
+    CameraArm->bEnableCameraRotationLag = true;
+    CameraArm->CameraRotationLagSpeed = 4.f;
+    CameraArm->bInheritPitch = false;                 // don't tip the camera over bumps
+    CameraArm->bInheritRoll = false;
+
+    ChaseCamera = CreateDefaultSubobject<UCameraComponent>("ChaseCamera");
+    ChaseCamera->SetupAttachment(CameraArm);
+}
+
+UChaosWheeledVehicleMovementComponent* ARallyCar::Chaos() const
+{
+    return Cast<UChaosWheeledVehicleMovementComponent>(GetVehicleMovementComponent());
+}
+
+void ARallyCar::NotifyControllerChanged()
+{
+    Super::NotifyControllerChanged();
+    if (const APlayerController* PC = Cast<APlayerController>(GetController()))
+    {
+        if (UEnhancedInputLocalPlayerSubsystem* Input =
+                ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+        {
+            Input->AddMappingContext(DrivingContext, 0);
+        }
+    }
+}
+
+void ARallyCar::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+    Super::SetupPlayerInputComponent(PlayerInputComponent);
+    UEnhancedInputComponent* Input = CastChecked<UEnhancedInputComponent>(PlayerInputComponent);
+    // Triggered while held, Completed on release (so the value drops back to 0).
+    Input->BindAction(ThrottleAction, ETriggerEvent::Triggered, this, &ARallyCar::Throttle);
+    Input->BindAction(ThrottleAction, ETriggerEvent::Completed, this, &ARallyCar::Throttle);
+    Input->BindAction(BrakeAction, ETriggerEvent::Triggered, this, &ARallyCar::Brake);
+    Input->BindAction(BrakeAction, ETriggerEvent::Completed, this, &ARallyCar::Brake);
+    Input->BindAction(SteerAction, ETriggerEvent::Triggered, this, &ARallyCar::Steer);
+    Input->BindAction(SteerAction, ETriggerEvent::Completed, this, &ARallyCar::Steer);
+    Input->BindAction(HandbrakeAction, ETriggerEvent::Started, this, &ARallyCar::HandbrakeOn);
+    Input->BindAction(HandbrakeAction, ETriggerEvent::Completed, this, &ARallyCar::HandbrakeOff);
+}
+
+void ARallyCar::Throttle(const FInputActionValue& Value) { Chaos()->SetThrottleInput(Value.Get<float>()); }
+// With "Reverse As Brake" on (the default), holding brake at a standstill reverses.
+void ARallyCar::Brake(const FInputActionValue& Value)    { Chaos()->SetBrakeInput(Value.Get<float>()); }
+void ARallyCar::Steer(const FInputActionValue& Value)    { Chaos()->SetSteeringInput(Value.Get<float>()); }
+void ARallyCar::HandbrakeOn()                           { Chaos()->SetHandbrakeInput(true); }
+void ARallyCar::HandbrakeOff()                          { Chaos()->SetHandbrakeInput(false); }
+
+float ARallyCar::GetSpeedKmh() const
+{
+    return Chaos() ? Chaos()->GetForwardSpeed() * 0.036f : 0.f;    // cm/s → km/h
+}
+
+int32 ARallyCar::GetGear() const
+{
+    return Chaos() ? Chaos()->GetCurrentGear() : 0;
+}
+
+void ARallyCar::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    UpdateSurfaceGrip();
+}
+
+void ARallyCar::UpdateSurfaceGrip()
+{
+    UChaosWheeledVehicleMovementComponent* Movement = Chaos();
+    if (!Movement || SurfaceGrip.IsEmpty())
+    {
+        return;
+    }
+    for (int32 i = 0; i < Movement->GetNumWheels(); ++i)
+    {
+        const FWheelStatus& Wheel = Movement->GetWheelState(i);
+        float Grip = 1.f;
+        if (Wheel.bInContact)
+        {
+            if (const float* Found = SurfaceGrip.Find(Wheel.PhysMaterial.Get()))
+            {
+                Grip = *Found;
+            }
+        }
+        Movement->SetWheelFrictionMultiplier(i, Grip);
+    }
+}
+
+void ARallyCar::PassCheckpoint(int32 Index, int32 Total)
+{
+    if (Index != NextCheckpoint)
+    {
+        return;                                    // missed one, or going the wrong way: ignore
+    }
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (Index == 0)
+    {
+        if (bLapRunning)
+        {
+            const float Lap = float(Now - LapStart);
+            BestLap = BestLap <= 0.f ? Lap : FMath::Min(BestLap, Lap);
+            OnLapFinished.Broadcast(Lap, BestLap);
+        }
+        bLapRunning = true;
+        LapStart = Now;
+    }
+    NextCheckpoint = (Index + 1) % FMath::Max(Total, 1);
+}
+
+float ARallyCar::GetCurrentLapSeconds() const
+{
+    return bLapRunning ? float(GetWorld()->GetTimeSeconds() - LapStart) : 0.f;
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 3</span>Checkpoints and laps
+
+<Code file="CheckpointGate.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "CheckpointGate.generated.h"
+
+class UBoxComponent;
+
+// Place them around the track: Index 0 at the start/finish line, then 1, 2, ... in driving order.
+UCLASS()
+class MYGAME_API ACheckpointGate : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ACheckpointGate();
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UBoxComponent> Gate;
+    UPROPERTY(EditInstanceOnly, Category = "Track") int32 Index = 0;
+    UPROPERTY(EditInstanceOnly, Category = "Track") int32 TotalCheckpoints = 4;
+
+private:
+    UFUNCTION()
+    void HandleOverlap(UPrimitiveComponent* OverlappedComp, AActor* Other, UPrimitiveComponent* OtherComp,
+                       int32 BodyIndex, bool bFromSweep, const FHitResult& Sweep);
+};
+```
+</Code>
+
+<Code file="CheckpointGate.cpp" on="Source/MyGame/Private">
+```cpp
+#include "CheckpointGate.h"
+#include "RallyCar.h"
+#include "Components/BoxComponent.h"
+
+ACheckpointGate::ACheckpointGate()
+{
+    Gate = CreateDefaultSubobject<UBoxComponent>("Gate");
+    Gate->SetBoxExtent(FVector(50.f, 800.f, 300.f));     // a thin wall across the road
+    Gate->SetCollisionProfileName(TEXT("OverlapAllDynamic"));
+    SetRootComponent(Gate);
+}
+
+void ACheckpointGate::BeginPlay()
+{
+    Super::BeginPlay();
+    Gate->OnComponentBeginOverlap.AddDynamic(this, &ACheckpointGate::HandleOverlap);
+}
+
+void ACheckpointGate::HandleOverlap(UPrimitiveComponent* OverlappedComp, AActor* Other, UPrimitiveComponent* OtherComp,
+                                    int32 BodyIndex, bool bFromSweep, const FHitResult& Sweep)
+{
+    if (ARallyCar* Car = Cast<ARallyCar>(Other))
+    {
+        Car->PassCheckpoint(Index, TotalCheckpoints);
+    }
+}
+```
+</Code>
+
+<Steps title="Put it together">
+
+1. Build. Make `BP_RallyCar` from **RallyCar**. Copy the template car's **Mesh**, **Anim Class**, **Wheel Setups** and movement settings into it (or reparent the template Blueprint to `RallyCar` in **Class Settings**).
+2. Input: `IA_Throttle` (Axis1D: W, right trigger), `IA_Brake` (S, left trigger), `IA_Steer` (Axis1D: A with a **Negate** modifier, D, left stick X), `IA_Handbrake` (Space, gamepad face bottom). Put them in `IMC_Driving` and set them on the car.
+3. Make three physical materials, `PM_Tarmac`, `PM_Gravel`, `PM_Mud`, assign them to your road and landscape materials (or landscape layers), and fill **Surface Grip**: Tarmac 1.0, Gravel 0.7, Mud 0.45.
+4. Place 4 **Checkpoint Gates** around a track loop, Index 0 at the start, Total 4. Add a HUD (7-1) showing **Get Speed Kmh**, **Get Gear** and **Get Current Lap Seconds**, and the best lap from **On Lap Finished**.
+5. Drive. Feel the grip change on gravel; pull the handbrake into a corner to swing the rear out.
+
+</Steps>
+
+## <span class="sec-tag">Tuning</span>Making it feel like rally
+
+| Want | Change |
+|---|---|
+| More power | Engine **Max Torque**, or raise the **Torque Curve** in the mid RPM range |
+| Better top speed | Longer **gear ratios** or a lower **final ratio** |
+| Less tipping over | Lower the **centre of mass**: tick **Enable Center Of Mass Override** on the movement component and set a lower Z |
+| Softer, rally-like suspension | More **Suspension Max Drop/Raise**, lower spring rate, more damping |
+| Sharper turn-in | Higher front **Max Steer Angle**, more front friction |
+| Easier slides | Lower rear **Friction Force Multiplier**; all-wheel drive in the **Differential** |
+| Stable at speed | Some downforce, or a little more rear friction |
+
+<Callout kind="tip" title="Your rally game">
+Everything here maps to a rally prototype: tarmac and gravel stages through surface grip, split times from checkpoints, ghost cars by recording the car's transform every 0.1 s into an array and replaying it on a second mesh, and a replay camera with Sequencer (8-6).
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Car falls through the ground or flies off | Wheel bones not matched to wheel setups, or wheels in the physics asset | Bone names in Wheel Setups; body-only physics asset |
+| Wheels don't turn visually | No Wheel Controller in the Anim Blueprint | Use the template's vehicle Anim Blueprint |
+| Car won't move | Throttle input not reaching it, or handbrake stuck on | Check the mapping context; release handbrake on Completed |
+| Flips on every corner | Centre of mass too high, grip too high | Lower centre of mass; reduce friction |
+| `GetWheelState` crashes | Index beyond wheel count | Loop to `GetNumWheels()` |
+| Grip never changes | Surfaces have no physical material, or the map keys differ | Assign physical materials to the road and landscape |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which component holds the engine, gears and differential?', o:['The skeletal mesh','The Chaos Wheeled Vehicle Movement Component','The wheel class','The Anim Blueprint'], a:1, w:'The movement component simulates the drivetrain.'},
+  {q:'How does this car change grip on gravel?', o:['A different car','Each wheel\'s friction multiplier is set from the physical material under it','By lowering speed','It doesn\'t'], a:1, w:'Wheel state → physical material → friction.'},
+  {q:'GetForwardSpeed returns 2500. What is that in km/h?', o:['25','90','250','2500'], a:1, w:'2500 cm/s × 0.036 = 90 km/h.'},
+  {q:'Why ignore a checkpoint whose Index isn\'t NextCheckpoint?', o:['Performance','So skipping parts of the track or driving backwards doesn\'t count','UHT requires it','Overlaps fire twice'], a:1, w:'Checkpoints must be passed in order.'},
+  {q:'The car tips over in corners. First thing to try?', o:['More torque','Lower the centre of mass','Bigger wheels','More steering'], a:1, w:'A low centre of mass keeps it upright.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Split times
+
+Show the time at each checkpoint and how it compares with the best lap's split.
+
+<details>
+<summary>Show a solution</summary>
+
+In `PassCheckpoint`, store `Now - LapStart` in a `TArray<float> CurrentSplits` at the checkpoint's index. When a lap ends, if it's the best lap, copy `CurrentSplits` to `BestSplits`. Broadcast a delegate `(Index, Split, BestSplits.IsValidIndex(Index) ? Split - BestSplits[Index] : 0)` so the HUD can show "+0.42" in red or "−0.31" in green.
+</details>
+
+### 2. Skid marks and dust
+
+Leave tyre marks on tarmac and throw dust on gravel when sliding.
+
+<details>
+<summary>Show a solution</summary>
+
+`FWheelStatus` also reports how much each wheel slips or skids. In `UpdateSurfaceGrip`, when a wheel is in contact and skidding past a threshold, spawn or activate a Niagara system at its contact point (8-5): a ribbon emitter for marks on tarmac, a dust burst on gravel, choosing by the physical material. Keep one component per wheel and toggle it rather than spawning every frame.
+</details>
+
+### 3. Reset when stuck
+
+The car lands on its roof. Add a button that puts it back on its wheels.
+
+<details>
+<summary>Show a solution</summary>
+
+Bind `IA_Reset`. Keep the last checkpoint's transform. On press: `GetMesh()->SetPhysicsLinearVelocity(FVector::ZeroVector)` and the same for angular velocity, then `SetActorTransform` to that checkpoint raised 100 cm, with `ETeleportType::TeleportPhysics` so the physics body moves with it. Allow it only when the car is nearly stopped or upside down (the dot product of the car's up vector with world up is below 0.3, 3-9).
+</details>

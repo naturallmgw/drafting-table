@@ -1,0 +1,416 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Cameras: managers, shakes and lock-on"
+sheet: g
+module: g11
+meta: about 3 hours · after 4-2 and 3-9 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "The camera decides how the game feels more than almost anything else. You'll learn who really controls the view (the Player Camera Manager and view targets), switch to fixed cameras with smooth blends, add camera shakes and field-of-view kicks for impact, keep the camera out of walls, and build a lock-on system like action games have: it picks the best enemy, switches targets with a flick and keeps the enemy in frame."
+video: MSSPIU7FjIU
+videoNote: "Unreal University builds an enemy targeting system in Blueprints: toggling lock-on and switching between targets, the same features as this lesson's C++ component."
+buildsOn:
+  - game-maths
+next:
+  href: lessons/physics-play/
+  label: "Next: physics play, grabbing, constraints and destruction"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Choosing a target
+
+<Fig name="g11-cameras" wide caption="Every lockable enemy within range and inside 60° of the camera gets a <b>score</b>: mostly how close it is to the centre of the view, partly how near it is. The best one is locked. A flick of the stick picks the next enemy on that side, found with the cross product from 3-9." />
+
+| Piece | Job |
+|---|---|
+| **Camera Component** | A lens on an actor: position, field of view, post-process |
+| **Spring Arm** | Holds the camera behind the character, pulls it in when something is in the way (camera collision), adds lag |
+| **Player Camera Manager** | Owned by the Player Controller. Decides the final view each frame: from the **view target**, plus shakes, fades and limits |
+| **View target** | The actor whose camera is used, normally your pawn. `SetViewTargetWithBlend` switches it smoothly |
+| **Camera Shake** | A shake asset (wave or Perlin noise patterns, or a sequence) played by the camera manager |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity's Cinemachine virtual cameras with blends ≈ view targets with `SetViewTargetWithBlend`; Cinemachine Impulse ≈ Camera Shakes; the Third Person Follow body with camera collision ≈ the Spring Arm. Unreal also has a **Gameplay Cameras** plugin (newer, rig-based) if you want Cinemachine-style camera rigs.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Feel: shakes, FOV and collision
+
+<Steps title="Camera polish">
+
+1. **Camera shake:** right-click > **Blueprint Class > CameraShakeBase**, name it `CS_Hit`. Set **Root Shake Pattern** to *Perlin Noise*, duration 0.25 s, small location and rotation amplitudes. Play it from the hit code: `PC->ClientStartCameraShake(CS_Hit)` (works in multiplayer too), or **Start Camera Shake** on the Player Camera Manager in Blueprints.
+2. **FOV kick when sprinting:** interpolate the camera's **Field of View** from 90 to 100 while sprinting (`FMath::FInterpTo` in Tick), back when you stop. A wider view feels faster.
+3. **Camera collision:** the Spring Arm's **Do Collision Test** is on by default; set **Probe Size** to 12 and the probe channel to *Camera*. Make thin props (fences, plants) **ignore** the Camera channel so the camera doesn't jump in front of them.
+4. **Lag:** **Enable Camera Lag** on the Spring Arm (speed 10–15) smooths jerky movement; too low and the character runs off screen.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Fixed cameras with blends
+
+Resident-Evil-style rooms, a security camera, a view of the boss door: put a **Camera Actor** in the level and switch to it.
+
+<Code file="CameraZone.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "CameraZone.generated.h"
+
+class UBoxComponent;
+class UCameraShakeBase;
+
+// While the player is inside the box, view through ZoneCamera; on leaving, blend back to the player.
+UCLASS()
+class MYGAME_API ACameraZone : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ACameraZone();
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UBoxComponent> Zone;
+    UPROPERTY(EditInstanceOnly, Category = "Camera") TObjectPtr<AActor> ZoneCamera;   // a Camera Actor
+    UPROPERTY(EditAnywhere, Category = "Camera", meta = (Units = "s")) float BlendTime = 0.8f;
+    UPROPERTY(EditAnywhere, Category = "Camera") TSubclassOf<UCameraShakeBase> EnterShake;
+
+private:
+    UFUNCTION()
+    void HandleBegin(UPrimitiveComponent* OverlappedComp, AActor* Other, UPrimitiveComponent* OtherComp,
+                     int32 BodyIndex, bool bFromSweep, const FHitResult& Sweep);
+    UFUNCTION()
+    void HandleEnd(UPrimitiveComponent* OverlappedComp, AActor* Other, UPrimitiveComponent* OtherComp, int32 BodyIndex);
+
+    APlayerController* PlayerFor(AActor* Other) const;
+};
+```
+</Code>
+
+<Code file="CameraZone.cpp" on="Source/MyGame/Private">
+```cpp
+#include "CameraZone.h"
+#include "Components/BoxComponent.h"
+#include "Camera/CameraShakeBase.h"
+#include "Camera/PlayerCameraManager.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+
+ACameraZone::ACameraZone()
+{
+    Zone = CreateDefaultSubobject<UBoxComponent>("Zone");
+    Zone->SetBoxExtent(FVector(400.f));
+    Zone->SetCollisionProfileName(TEXT("Trigger"));
+    SetRootComponent(Zone);
+}
+
+void ACameraZone::BeginPlay()
+{
+    Super::BeginPlay();
+    Zone->OnComponentBeginOverlap.AddDynamic(this, &ACameraZone::HandleBegin);
+    Zone->OnComponentEndOverlap.AddDynamic(this, &ACameraZone::HandleEnd);
+}
+
+APlayerController* ACameraZone::PlayerFor(AActor* Other) const
+{
+    const APawn* Pawn = Cast<APawn>(Other);
+    return Pawn && Pawn->IsLocallyControlled() ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
+}
+
+void ACameraZone::HandleBegin(UPrimitiveComponent* OverlappedComp, AActor* Other, UPrimitiveComponent* OtherComp,
+                              int32 BodyIndex, bool bFromSweep, const FHitResult& Sweep)
+{
+    if (APlayerController* PC = PlayerFor(Other); PC && ZoneCamera)
+    {
+        PC->SetViewTargetWithBlend(ZoneCamera, BlendTime, VTBlend_Cubic);
+        if (EnterShake)
+        {
+            PC->PlayerCameraManager->StartCameraShake(EnterShake, 0.5f);
+        }
+    }
+}
+
+void ACameraZone::HandleEnd(UPrimitiveComponent* OverlappedComp, AActor* Other, UPrimitiveComponent* OtherComp,
+                            int32 BodyIndex)
+{
+    if (APlayerController* PC = PlayerFor(Other))
+    {
+        PC->SetViewTargetWithBlend(Other, BlendTime, VTBlend_Cubic);   // back to the pawn's own camera
+    }
+}
+```
+</Code>
+
+Input stays as it was: the player still moves relative to the control rotation, which can feel odd from a fixed camera. Many fixed-camera games move the character relative to the camera's yaw instead (read `PC->PlayerCameraManager->GetCameraRotation()` in the move function).
+
+## <span class="sec-tag">Step 3</span>Lock-on
+
+<Code file="LockOnComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "LockOnComponent.generated.h"
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLockChanged, AActor*, NewTarget);
+
+// Add to the player character. Enemies that can be locked need the actor tag "Lockable".
+UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
+class MYGAME_API ULockOnComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    ULockOnComponent();
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+    UFUNCTION(BlueprintCallable, Category = "Lock On") void ToggleLockOn();
+    // Direction: -1 = next target to the left, +1 = to the right.
+    UFUNCTION(BlueprintCallable, Category = "Lock On") void SwitchTarget(float Direction);
+    UFUNCTION(BlueprintPure, Category = "Lock On") AActor* GetTarget() const { return Target.Get(); }
+
+    // The HUD shows or hides its lock marker from this.
+    UPROPERTY(BlueprintAssignable, Category = "Lock On") FOnLockChanged OnLockChanged;
+
+protected:
+    UPROPERTY(EditAnywhere, Category = "Lock On") FName TargetTag = TEXT("Lockable");
+    UPROPERTY(EditAnywhere, Category = "Lock On", meta = (Units = "cm")) float Range = 3000.f;
+    UPROPERTY(EditAnywhere, Category = "Lock On", meta = (Units = "cm")) float BreakDistance = 3600.f;
+    UPROPERTY(EditAnywhere, Category = "Lock On", meta = (Units = "deg")) float MaxAngle = 60.f;
+    UPROPERTY(EditAnywhere, Category = "Lock On", meta = (ClampMin = "0", ClampMax = "1")) float AngleWeight = 0.7f;
+    UPROPERTY(EditAnywhere, Category = "Lock On") float TurnSpeed = 8.f;
+    // Look a little down at the target so the player stays in frame too.
+    UPROPERTY(EditAnywhere, Category = "Lock On", meta = (Units = "deg")) float PitchOffset = -12.f;
+
+private:
+    TWeakObjectPtr<AActor> Target;
+
+    APlayerController* GetPC() const;
+    TArray<AActor*> FindCandidates(FVector& ViewLoc, FVector& ViewDir) const;
+    float Score(const FVector& ViewLoc, const FVector& ViewDir, const AActor* Candidate) const;
+    void SetTarget(AActor* NewTarget);
+};
+```
+</Code>
+
+<Code file="LockOnComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "LockOnComponent.h"
+#include "GameMathLibrary.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+
+ULockOnComponent::ULockOnComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+}
+
+APlayerController* ULockOnComponent::GetPC() const
+{
+    const APawn* Pawn = Cast<APawn>(GetOwner());
+    return Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
+}
+
+TArray<AActor*> ULockOnComponent::FindCandidates(FVector& ViewLoc, FVector& ViewDir) const
+{
+    TArray<AActor*> Out;
+    APlayerController* PC = GetPC();
+    if (!PC)
+    {
+        return Out;
+    }
+    FRotator ViewRot;
+    PC->GetPlayerViewPoint(ViewLoc, ViewRot);
+    ViewDir = ViewRot.Vector();
+
+    TArray<AActor*> Tagged;
+    UGameplayStatics::GetAllActorsWithTag(this, TargetTag, Tagged);
+    for (AActor* A : Tagged)
+    {
+        const FVector ToA = A->GetActorLocation() - GetOwner()->GetActorLocation();
+        if (ToA.SizeSquared() <= Range * Range
+            && UGameMathLibrary::AngleBetween(ViewDir, A->GetActorLocation() - ViewLoc) <= MaxAngle
+            && PC->LineOfSightTo(A))
+        {
+            Out.Add(A);
+        }
+    }
+    return Out;
+}
+
+float ULockOnComponent::Score(const FVector& ViewLoc, const FVector& ViewDir, const AActor* Candidate) const
+{
+    const float Angle = UGameMathLibrary::AngleBetween(ViewDir, Candidate->GetActorLocation() - ViewLoc);
+    const float Dist = FVector::Dist(GetOwner()->GetActorLocation(), Candidate->GetActorLocation());
+    return AngleWeight * (1.f - Angle / MaxAngle) + (1.f - AngleWeight) * (1.f - Dist / Range);
+}
+
+void ULockOnComponent::ToggleLockOn()
+{
+    if (Target.IsValid())
+    {
+        SetTarget(nullptr);
+        return;
+    }
+    FVector ViewLoc, ViewDir;
+    AActor* Best = nullptr;
+    float BestScore = -1.f;
+    for (AActor* A : FindCandidates(ViewLoc, ViewDir))
+    {
+        const float S = Score(ViewLoc, ViewDir, A);
+        if (S > BestScore)
+        {
+            Best = A;
+            BestScore = S;
+        }
+    }
+    SetTarget(Best);
+}
+
+void ULockOnComponent::SwitchTarget(float Direction)
+{
+    AActor* Current = Target.Get();
+    if (!Current || FMath::IsNearlyZero(Direction))
+    {
+        return;
+    }
+    FVector ViewLoc, ViewDir;
+    const TArray<AActor*> Candidates = FindCandidates(ViewLoc, ViewDir);
+    const double CurrentYaw = (Current->GetActorLocation() - ViewLoc).Rotation().Yaw;
+
+    AActor* Next = nullptr;
+    double Smallest = TNumericLimits<double>::Max();
+    for (AActor* A : Candidates)
+    {
+        if (A == Current)
+        {
+            continue;
+        }
+        // How far round from the current target, signed: positive = to the right (Unreal yaw grows clockwise).
+        const double Delta = FMath::FindDeltaAngleDegrees(CurrentYaw, (A->GetActorLocation() - ViewLoc).Rotation().Yaw);
+        if (Delta * Direction > 0.0 && FMath::Abs(Delta) < Smallest)
+        {
+            Smallest = FMath::Abs(Delta);
+            Next = A;
+        }
+    }
+    if (Next)
+    {
+        SetTarget(Next);
+    }
+}
+
+void ULockOnComponent::SetTarget(AActor* NewTarget)
+{
+    Target = NewTarget;
+    // Locked: the character faces where the camera looks (strafing round the enemy).
+    // Unlocked: the character turns towards where it moves, as in 4-2.
+    if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
+    {
+        Character->GetCharacterMovement()->bOrientRotationToMovement = (NewTarget == nullptr);
+        Character->GetCharacterMovement()->bUseControllerDesiredRotation = (NewTarget != nullptr);
+    }
+    OnLockChanged.Broadcast(NewTarget);
+}
+
+void ULockOnComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    AActor* Current = Target.Get();
+    APlayerController* PC = GetPC();
+    if (!Current || !PC)
+    {
+        if (!Current && Target.IsStale())
+        {
+            SetTarget(nullptr);     // the target was destroyed
+        }
+        return;
+    }
+    if (FVector::Dist(GetOwner()->GetActorLocation(), Current->GetActorLocation()) > BreakDistance
+        || !PC->LineOfSightTo(Current))
+    {
+        SetTarget(nullptr);
+        return;
+    }
+    FVector ViewLoc; FRotator ViewRot;
+    PC->GetPlayerViewPoint(ViewLoc, ViewRot);
+    FRotator Desired = (Current->GetActorLocation() - ViewLoc).Rotation();
+    Desired.Pitch += PitchOffset;
+    PC->SetControlRotation(FMath::RInterpTo(PC->GetControlRotation(), Desired, DeltaTime, TurnSpeed));
+}
+```
+</Code>
+
+<Steps title="Wire it up">
+
+1. Build. Add **Lock On** to your player character (4-2). Give each enemy Blueprint the actor **Tag** `Lockable` (Details > Actor > Tags).
+2. Input: `IA_LockOn` (middle mouse, right stick press) → **Toggle Lock On**. `IA_SwitchTarget` (Axis1D: mouse X or right stick X, with a **Pulse** or threshold trigger so one flick = one switch) → **Switch Target** with the axis value.
+3. While locked, ignore the normal look input in your character's Look function (`if (LockOn->GetTarget()) return;`), or the two fight over the camera.
+4. HUD: bind **On Lock Changed** to show a marker widget. Place it each frame with **Project World Location to Screen** on the target's location.
+5. Test: lock, strafe round an enemy, flick right to the next one, walk away until it breaks.
+
+</Steps>
+
+<BP name="WBP_LockMarker" graph="Event Graph" rows={[
+  ['ev:Event Tick', 'fn:Get Target (Lock On)', 'fn:Is Valid?', 'fn:Project World Location to Screen|Target location + (0,0,60)', 'fn:Set Render Translation (marker)'],
+]} note="A small ring that follows the locked enemy on screen. <b>Project World Location to Screen</b> turns a 3D point into the pixel where it appears." />
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Camera jerks between look input and lock | Both rotate the controller | Skip look input while locked |
+| Lock never finds anyone | Tag missing, or they're behind a wall | Add `Lockable`; LineOfSightTo needs a clear path |
+| Switch jumps to the wrong side | Comparing angles without wrapping at ±180° | `FindDeltaAngleDegrees`, as here |
+| Camera clips through thin fences | Spring arm collides with everything, or nothing | Camera channel: block walls, ignore small props |
+| Blend back from a fixed camera snaps | Blend time 0, or view target set twice | One `SetViewTargetWithBlend` with a time |
+| Shake too strong in multiplayer for everyone | Played on every client for one player's hit | `ClientStartCameraShake` on that player's controller only |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Who decides the final camera view each frame?', o:['The Spring Arm','The Player Camera Manager','The GameMode','The HUD'], a:1, w:'It combines the view target, shakes and limits.'},
+  {q:'How do you switch smoothly to a fixed camera?', o:['Teleport the pawn','SetViewTargetWithBlend on the Player Controller','Destroy the old camera','Change the FOV'], a:1, w:'View targets blend.'},
+  {q:'Two enemies: A at 5° and 20 m, B at 40° and 8 m (weights 0.7 angle, 0.3 distance, 60°, 30 m). Which locks?', o:['A','B','Neither','Both'], a:0, w:'A ≈ 0.64 + 0.10 = 0.74, B ≈ 0.23 + 0.22 = 0.45.'},
+  {q:'Why does locking set bUseControllerDesiredRotation?', o:['To save CPU','So the character faces where the camera looks and strafes round the target','Required by Unreal','To stop the camera'], a:1, w:'Lock-on movement strafes.'},
+  {q:'Why FindDeltaAngleDegrees instead of subtracting yaws?', o:['Faster','It handles the wrap from 179° to −179° correctly','It\'s in radians','It ignores pitch'], a:1, w:'Angles wrap around.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Soft lock for attacks
+
+Without locking on, melee attacks should turn the character a little towards the nearest enemy in front.
+
+<details>
+<summary>Show a solution</summary>
+
+When an attack starts (5-3), reuse the candidate search with a narrower angle (30°) and a short range (300 cm), measured from the character's forward, not the camera. If one is found, rotate the character towards it over the montage's first 0.1 s (`RInterpConstantTo` on yaw only), or set its rotation at once for snappy combat. No camera change, no marker: that's the difference between a soft and a hard lock.
+</details>
+
+### 2. Frame both
+
+While locked, pull the camera back when the enemy is far, so both stay on screen.
+
+<details>
+<summary>Show a solution</summary>
+
+In the lock component's tick, find the Spring Arm on the owner and interpolate its `TargetArmLength` between 350 (enemy close) and 650 (enemy at break distance) by `Dist / BreakDistance`, with `FInterpTo` so it doesn't jump. Optionally aim at the midpoint between player and target instead of the target itself: `Desired = ((Player + Target) / 2 - ViewLoc).Rotation()`.
+</details>
+
+### 3. Hit stop and shake together
+
+Make heavy hits feel weighty: a tiny freeze plus a shake.
+
+<details>
+<summary>Show a solution</summary>
+
+On a heavy hit: `UGameplayStatics::SetGlobalTimeDilation(this, 0.05f)`, then a timer that restores 1.0. Timers follow time dilation, so for 0.06 s of real time set it to 0.06 × 0.05 = 0.003 s. Also call `ClientStartCameraShake(CS_HeavyHit)`. In multiplayer, slow only the two actors' **Custom Time Dilation** instead of the whole world.
+</details>
