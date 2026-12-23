@@ -1,0 +1,288 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Material instances, functions and parameters"
+sheet: l
+module: l2
+meta: about 2 hours · after lessons 8-1 and 4-4 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "Real projects use a few master materials and hundreds of instances. An instance changes parameters without compiling new shaders; a dynamic instance changes them while the game runs. You'll build a master material with switches and parameters, make instances from it, package reusable node groups as material functions, drive a world-wide value (rain) with a parameter collection, and write a C++ component that flashes an enemy white when hit and dissolves it when it dies."
+video: rHMYL_0GFPU
+videoNote: "Building a dissolve effect in the material editor step by step. This lesson drives it, and a hit flash, from gameplay in C++."
+buildsOn:
+  - health-damage
+next:
+  href: lessons/lighting-lumen/
+  label: "Next: lighting with Lumen"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Master, instances, dynamic instances
+
+<Fig name="l2-instances" wide caption="One <b>master material</b> exposes parameters. <b>Material instances</b> (assets) set different values: red paint, rusty, gold. At runtime a <b>dynamic instance</b> is made per actor, so changing its Glow or Dissolve affects only that enemy." />
+
+| Kind | Made | Changes | Cost |
+|---|---|---|---|
+| **Material** | In the editor | Edit the graph → recompile | Shaders compiled per material |
+| **Material Instance (Constant)** | In the editor | Parameter values, static switches | No new shaders unless static switches differ |
+| **Material Instance Dynamic (MID)** | At runtime, per object | Scalar, vector and texture parameters, any time | A small object per instance |
+| **Material Parameter Collection** | In the editor | Global values every material can read | One set, shared |
+| **Material Function** | In the editor | Reusable node group | Inlined where used |
+
+<Callout kind="unity" title="Coming from Unity?">
+A material instance is like a Unity **Material** asset using a shared shader; a MID is like `renderer.material` (which makes a copy); a parameter collection is like `Shader.SetGlobalFloat`. Material functions are Shader Graph **Sub Graphs**.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A master material
+
+<Steps title="M_Character_Master">
+
+1. Copy last lesson's painted metal into `M_Character_Master`. Turn the textures into **Texture Sample Parameters** (`BaseColorMap`, `ORMMap`, `NormalMap`) and keep `Tint`, `Tiling`.
+2. Add `HitFlash` (scalar, 0): **Lerp** the final emissive between black and white × 20 with this alpha. When 1, the character is pure bright white.
+3. Add `Dissolve` (scalar, 0): set **Blend Mode: Masked**. Take a noise texture, **Subtract** `Dissolve × 1.2 − 0.1` and plug the result into **Opacity Mask**: as Dissolve goes from 0 to 1, more pixels fall under the mask clip and vanish.
+4. For a glowing burn edge: where the noise is just above the threshold (another subtraction, then **Step** or **Smooth Step**), add an orange emissive colour × 30.
+5. Add a **Static Switch Parameter** `UseWorn`: on, the worn-edge blend from 8-1 is included; off, it isn't compiled at all. (Each combination of static switches is a separate shader: use them for big optional features, not tiny tweaks.)
+6. Right-click the master > **Create Material Instance** three times: `MI_Soldier_Red`, `MI_Soldier_Desert`, `MI_Robot`. Change only the parameters.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Material functions and parameter collections
+
+<Steps title="Reuse and global values">
+
+1. Select the dissolve nodes, right-click > **Create Function**... (or make a new **Material Function** asset `MF_Dissolve` with **Function Input** and **Function Output** nodes). Tick **Expose to Library** so it appears in the palette. Any material can now add dissolve with one node.
+2. Create a **Material Parameter Collection** `MPC_World` with a scalar `RainAmount`.
+3. In the stone material from 8-1, use **Collection Parameter** `RainAmount` as the Wetness. Every stone in the world gets wet together.
+4. Blueprint or C++ sets it: `UKismetMaterialLibrary::SetScalarParameterValue(this, MPC_World, "RainAmount", 0.8f)`. A weather system ramps it up as the storm starts.
+
+</Steps>
+
+<Callout kind="tip" title="Layered materials">
+For assets with several surfaces (a soldier: cloth, leather, metal), **Material Layers** let you stack whole materials (each a layer asset) with blend masks, and change them per instance. Substrate, Unreal's newer shading framework, goes further with slabs of physically layered materials. Start with plain masters and instances; reach for layers when a single master grows unmanageable.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Drive it from gameplay
+
+<Code file="MaterialFXComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "MaterialFXComponent.generated.h"
+
+class UMaterialInstanceDynamic;
+
+// Hit flash and death dissolve for any actor whose materials have HitFlash and Dissolve parameters.
+UCLASS(ClassGroup = (Rendering), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UMaterialFXComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UMaterialFXComponent();
+
+    UFUNCTION(BlueprintCallable, Category = "FX") void Flash();
+    UFUNCTION(BlueprintCallable, Category = "FX") void StartDissolve(bool bDestroyOwnerWhenDone = true);
+
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditAnywhere, Category = "FX") float FlashTime = 0.12f;
+    UPROPERTY(EditAnywhere, Category = "FX") float DissolveTime = 1.5f;
+    UPROPERTY(EditAnywhere, Category = "FX") FName FlashParam = "HitFlash";
+    UPROPERTY(EditAnywhere, Category = "FX") FName DissolveParam = "Dissolve";
+
+private:
+    UFUNCTION() void HandleHealthChanged(float NewHealth, float MaxHealth, float Delta);
+    UFUNCTION() void HandleDied(AActor* DeadActor, AController* Killer);
+    void SetAll(FName Param, float Value);
+
+    UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> Instances;
+
+    float FlashLeft = 0.f;
+    float DissolveAlpha = -1.f;   // < 0: not dissolving
+    bool bDestroyWhenDone = true;
+};
+```
+</Code>
+
+<Code file="MaterialFXComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "MaterialFXComponent.h"
+#include "HealthComponent.h"
+#include "Components/MeshComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+
+UMaterialFXComponent::UMaterialFXComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.bStartWithTickEnabled = false;   // ticks only during a flash or dissolve
+}
+
+void UMaterialFXComponent::BeginPlay()
+{
+    Super::BeginPlay();
+
+    // Replace every material slot on every mesh with a dynamic instance of itself.
+    TArray<UMeshComponent*> Meshes;
+    GetOwner()->GetComponents<UMeshComponent>(Meshes);
+    for (UMeshComponent* Mesh : Meshes)
+    {
+        for (int32 i = 0; i < Mesh->GetNumMaterials(); ++i)
+        {
+            if (UMaterialInstanceDynamic* MID = Mesh->CreateDynamicMaterialInstance(i))
+            {
+                Instances.Add(MID);
+            }
+        }
+    }
+
+    if (UHealthComponent* Health = GetOwner()->FindComponentByClass<UHealthComponent>())
+    {
+        Health->OnHealthChanged.AddDynamic(this, &UMaterialFXComponent::HandleHealthChanged);
+        Health->OnDied.AddDynamic(this, &UMaterialFXComponent::HandleDied);
+    }
+}
+
+void UMaterialFXComponent::SetAll(FName Param, float Value)
+{
+    for (UMaterialInstanceDynamic* MID : Instances)
+    {
+        MID->SetScalarParameterValue(Param, Value);
+    }
+}
+
+void UMaterialFXComponent::HandleHealthChanged(float NewHealth, float MaxHealth, float Delta)
+{
+    if (Delta < 0.f)
+    {
+        Flash();
+    }
+}
+
+void UMaterialFXComponent::HandleDied(AActor* DeadActor, AController* Killer)
+{
+    StartDissolve(true);
+}
+
+void UMaterialFXComponent::Flash()
+{
+    FlashLeft = FlashTime;
+    SetAll(FlashParam, 1.f);
+    SetComponentTickEnabled(true);
+}
+
+void UMaterialFXComponent::StartDissolve(bool bDestroyOwnerWhenDone)
+{
+    bDestroyWhenDone = bDestroyOwnerWhenDone;
+    DissolveAlpha = 0.f;
+    SetComponentTickEnabled(true);
+}
+
+void UMaterialFXComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+    if (FlashLeft > 0.f)
+    {
+        FlashLeft -= DeltaTime;
+        // Fade from 1 to 0 over the flash, rather than switching off with a pop.
+        SetAll(FlashParam, FMath::Max(0.f, FlashLeft / FlashTime));
+    }
+
+    if (DissolveAlpha >= 0.f)
+    {
+        DissolveAlpha = FMath::Min(1.f, DissolveAlpha + DeltaTime / DissolveTime);
+        SetAll(DissolveParam, DissolveAlpha);
+        if (DissolveAlpha >= 1.f)
+        {
+            DissolveAlpha = -1.f;
+            if (bDestroyWhenDone)
+            {
+                GetOwner()->Destroy();
+                return;
+            }
+        }
+    }
+
+    if (FlashLeft <= 0.f && DissolveAlpha < 0.f)
+    {
+        SetComponentTickEnabled(false);
+    }
+}
+```
+</Code>
+
+Why `CreateDynamicMaterialInstance` per slot: the mesh's material is shared by every enemy using it. Changing the shared one would flash every enemy at once. The dynamic instance belongs to this mesh only, and parameters on it are cheap to change every frame.
+
+<Steps title="Use it">
+
+1. Build. Assign `MI_Soldier_Red` (from the master) to an enemy's mesh.
+2. Add **Material FX** to the enemy (which has a Health component from 4-4).
+3. Shoot it: it flashes white. Kill it: it burns away over 1.5 s, then the actor is destroyed. If lesson 5-6's ragdoll is also on, the body falls and dissolves.
+
+</Steps>
+
+<BP name="BP_Enemy" graph="Event Graph (Blueprint version)" rows={[
+  ['ev:Event BeginPlay', 'fn:Create Dynamic Material Instance|Mesh, Element 0', 'var:Set EnemyMID'],
+  ['ev:On Died', 'fn:Timeline|Dissolve 0 → 1, 1.5 s', 'fn:Set Scalar Parameter Value|EnemyMID, Dissolve, Alpha', 'fn:Destroy Actor'],
+]} note="A Timeline is the Blueprint way to animate a parameter. The C++ component does the same for every slot of every mesh on the actor." />
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| All enemies flash together | Changing the shared material, not a dynamic instance | Create a MID per mesh slot |
+| Parameter change does nothing | Name differs from the material's parameter | Match names exactly; check the instance's parent |
+| Dissolve shows no holes | Blend mode Opaque | Masked, and plug into Opacity Mask |
+| Shader compile each time you tweak a value | Editing the master instead of an instance | Edit the instance; masters only for structure |
+| Many permutations, slow compiles | Too many static switches | Fewer switches; dynamic branches or separate masters |
+| MPC value doesn't affect a material | Material doesn't use the collection | Add a Collection Parameter node |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why create a dynamic material instance instead of changing the mesh\'s material?', o:['MIDs are faster to draw','The material asset is shared; a MID belongs to this mesh only','You can\'t read parameters otherwise','For Lumen'], a:1, w:'Changing the shared asset would affect every user.'},
+  {q:'What does a Material Parameter Collection give you?', o:['Per-object values','Global values every material can read, set once','A new shader per object','Layered materials'], a:1, w:'Collections are shared values such as wind or rain.'},
+  {q:'A static switch parameter differs between two instances. What happens?', o:['Nothing','Each combination compiles its own shader permutation','It crashes','It is ignored'], a:1, w:'Static switches create permutations.'},
+  {q:'Dissolve needs which blend mode?', o:['Opaque','Masked (or translucent)','Additive','Modulate'], a:1, w:'Pixels must be clipped with the opacity mask.'},
+  {q:'What is a material function?', o:['A C++ function','A reusable group of material nodes','A parameter','A texture'], a:1, w:'Functions package node graphs for reuse.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Team colours
+
+Soldiers of team 1 wear red, team 2 blue, with one material.
+
+<details>
+<summary>Show a solution</summary>
+
+Give the master a `TeamColor` vector parameter used in a mask (only the paint areas). In the soldier's BeginPlay (or when the team is assigned), call `SetVectorParameterValue("TeamColor", Team == 1 ? Red : Blue)` on its MIDs. In C++, add a `SetVector(FName, FLinearColor)` helper to the FX component. With a custom primitive data value instead (**Use Custom Primitive Data** on the parameter, then `Mesh->SetCustomPrimitiveDataVector4(0, Color)`), you can avoid MIDs entirely and keep instanced drawing efficient.
+</details>
+
+### 2. Damage-state texture
+
+As health drops below 50% and 25%, the robot looks scorched.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a `Damage` scalar (0–1) to the master: blend Base Color towards black and roughness up through a scorch mask texture, with `Damage` as the mask's strength. In `HandleHealthChanged`, set `Damage = 1 - NewHealth / MaxHealth` (or stepped: 0, 0.5, 1). Because the component already holds MIDs, this is one more `SetAll` call.
+</details>
+
+### 3. Weather
+
+Write the logic for a 2-minute rain cycle that wets every stone surface.
+
+<details>
+<summary>Show a solution</summary>
+
+A `AWeatherManager` actor with a `UMaterialParameterCollection*` property ticks a timeline or `FMath::FInterpTo` of `RainAmount` between 0 and 1 over two minutes, calling `UKismetMaterialLibrary::SetScalarParameterValue(this, Collection, "RainAmount", Value)` (it's cheap). It also turns on a Niagara rain system (lesson 8-5) and a rain sound with the same value as intensity. Every material using the collection darkens and shines without any per-actor code.
+</details>

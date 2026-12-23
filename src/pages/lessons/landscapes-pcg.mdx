@@ -1,0 +1,145 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Landscapes, foliage, Nanite and PCG"
+sheet: l
+module: l4
+meta: about 3 hours · after lessons 8-1 and 8-3 · no C++ · 5-question quiz · 3 exercises
+lede: "Outdoor worlds need ground, plants and rocks, lots of them. You'll sculpt a valley with the Landscape tools, paint it with an auto-material that puts grass on flat ground and rock on slopes, learn when Nanite meshes help, paint foliage by hand, and then let the Procedural Content Generation (PCG) framework scatter trees, bushes and rocks across the valley by rules you can change with a slider."
+video: 8klqUw4pvSc
+videoNote: "Creating and sculpting a landscape from scratch. The second video scatters trees and grass with PCG, which this lesson builds into a full valley graph."
+more:
+  - 9FHkjcowP-g
+next:
+  href: lessons/niagara/
+  label: "Next: Niagara visual effects"
+---
+import Fig from '../../components/Fig.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Rules, not hand placement
+
+<Fig name="l4-pcg" wide caption="A PCG graph samples points on the landscape, thins them by density, drops points on steep slopes or the wrong paint layer, jitters their size and rotation, and spawns meshes. Change any setting and the whole valley re-scatters." />
+
+| Tool | Good for |
+|---|---|
+| **Landscape** | Large terrain: sculpt, paint layers, efficient LODs, holes for caves |
+| **Landscape material** | Blending grass, dirt, rock by painted layers and slope |
+| **Foliage mode** | Painting meshes by hand with a brush; great for hero areas |
+| **Nanite** | Very high-poly static meshes (rocks, cliffs, buildings) without manual LODs |
+| **PCG** | Rule-based scattering and generation, in the editor or at runtime |
+| **Grass output** (landscape) | Tiny clutter (grass blades, pebbles) spawned around the camera only |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unreal Landscape ≈ Unity **Terrain**; paint layers ≈ terrain layers; foliage mode ≈ the terrain's tree and detail painting. PCG has no built-in Unity equivalent (closest: hand-written scattering scripts or third-party tools).
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Sculpt the valley
+
+<Steps title="Landscape mode">
+
+1. In an empty level with lighting from 8-3, switch to **Landscape** mode (the mode dropdown on the toolbar, or <kbd>Shift</kbd> + <kbd>2</kbd>).
+2. **Manage > New**: section size 63×63 quads, 2×2 sections per component, 8×8 components (≈ 1 km at 1 m per vertex). Bigger isn't better: start small.
+3. **Sculpt**: raise ridges on two sides, lower a river bed with **Lower**. **Smooth** removes noise, **Flatten** makes building plots, **Erosion** and **Hydro Erosion** add natural gullies.
+4. Use **Noise** sparingly for variation, then smooth. Walk it in play mode often: scale is easy to get wrong from above.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>An auto-material
+
+<Steps title="M_Landscape">
+
+1. New material `M_Landscape`. Add a **Landscape Layer Blend** node with layers **Grass**, **Dirt** and **Rock** (Weight-Blended). Feed each layer's Base Color, Roughness and Normal from its textures (three layer blends, or one with Material Attributes).
+2. For the automatic part: compute slope from the world normal: **VertexNormalWS** → **Mask (B)** (the Z component) → 1 − Z gives 0 on flat, near 1 on cliffs. Use it (sharpened with a **Smooth Step**) to **Lerp** from Grass to Rock. Cliffs become rock without painting.
+3. Assign the material to the landscape. In **Paint** mode, click **+** next to each layer to create **Layer Info** objects, then paint dirt paths by hand.
+4. Use **Texture tiling variation** (a second, larger-scale sample blended in, or a macro variation texture) so repetition doesn't show from a distance.
+
+</Steps>
+
+## <span class="sec-tag">Step 3</span>Nanite and foliage
+
+<Steps title="Rocks and hand-painted trees">
+
+1. Import or download high-poly rock meshes (Quixel Megascans via Fab). In the mesh's settings tick **Enable Nanite Support** (often already on).
+2. Nanite streams and draws only the detail visible on screen, so a million-triangle rock costs about the same as a simple one once on screen. It works for **static** opaque meshes (and, in recent versions, foliage and masked materials in many cases). Animated skeletal meshes use normal LODs.
+3. Switch to **Foliage** mode. Drag tree and bush meshes into the palette. Set **Density**, **Scale X** range (0.8–1.2), **Align to Normal** off for trees (they grow up) and on for small plants.
+4. Paint along the river banks. Foliage is stored as **instanced** meshes: thousands of copies drawn in a few calls.
+
+</Steps>
+
+## <span class="sec-tag">Step 4</span>Scatter with PCG
+
+<Steps title="PCG_Valley">
+
+1. **Edit > Plugins**: enable **Procedural Content Generation Framework** (and **PCG Geometry Script Interop** if offered). Restart.
+2. Place a **PCG Volume** covering the valley. Create a **PCG Graph** `PCG_Valley` and assign it to the volume's PCG component.
+3. In the graph: **Get Landscape Data** → **Surface Sampler** (Points Per Squared Meter 0.02 for trees) → **Density Filter** (keep 0.4–1) → **Normal To Density** + another filter to drop points on slopes over ~30° → **Transform Points** (random yaw 0–360, scale 0.8–1.3) → **Static Mesh Spawner** with a weighted list of three tree meshes.
+4. Add a second branch from the same landscape data with a denser sampler for bushes, and a third for rocks on steep ground only (the opposite slope filter).
+5. **Self Pruning** removes overlapping points between branches so bushes don't grow inside trees. Order matters: trees first, then bushes pruned against them.
+6. Click **Generate** on the volume. Change the tree density: the valley regenerates in about a second.
+7. Exclude the river: draw a **Spline** along it, use **Get Spline Data** → **Difference** against the sampled points, so nothing spawns in the water.
+
+</Steps>
+
+<BP name="PCG_Valley" graph="PCG graph (one branch)" rows={[
+  ['ev:Get Landscape Data', 'fn:Surface Sampler|0.02 per m²', 'fn:Density Filter|0.4–1', 'fn:Normal To Density', 'fn:Density Filter|flat only', 'fn:Transform Points|yaw 0–360, scale 0.8–1.3', 'fn:Static Mesh Spawner|3 tree meshes'],
+]} note="Read left to right: points flow through nodes. Each node's output can be inspected in the viewport with the debug toggle (D on a node)." />
+
+<Callout kind="tip" title="Editor-time or runtime?">
+By default PCG generates in the editor and saves the result, like hand-placed foliage. A PCG component can also **Generate at Runtime** around the player (with partitioned, hierarchical generation), useful for very large or procedural worlds. Start with editor-time: it's simpler and has no runtime cost.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Landscape painting does nothing | No Layer Info created | Click **+** next to the layer, create the Layer Info |
+| Texture repetition obvious | Single tiling scale | Add macro variation, distance-based tiling |
+| PCG spawns nothing | Volume doesn't cover the landscape, or a filter removes everything | Debug each node's points; widen filters |
+| Trees inside each other | No pruning between branches | Self Pruning / Difference against earlier points |
+| Trees tilted on slopes | Align to normal | Keep trees upright; small plants can align |
+| Frame rate drops with forests | Too many unique meshes, shadows from every bush | Instances, cull distances, Nanite foliage where supported |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'How does the auto-material decide rock on cliffs?', o:['Painted by hand','From the slope (world normal Z)','From height only','Randomly'], a:1, w:'Normals pointing sideways mean steep slopes.'},
+  {q:'What does Nanite remove the need for?', o:['Materials','Hand-made LODs on high-poly static meshes','Lighting','Collision'], a:1, w:'Nanite handles detail levels automatically.'},
+  {q:'Why is foliage cheap even with thousands of copies?', o:['It has no shadows','It\'s drawn as instanced meshes','It\'s 2D','It\'s baked into the landscape'], a:1, w:'Instancing draws many copies in few calls.'},
+  {q:'In PCG, what does a Surface Sampler produce?', o:['Meshes','Points on a surface','Textures','A landscape'], a:1, w:'It creates points; later nodes filter and spawn.'},
+  {q:'Bushes grow inside trees. Fix?', o:['Lower density','Prune bush points against tree points','Turn off Nanite','Use a bigger landscape'], a:1, w:'Pruning or differencing removes overlaps.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A path through the forest
+
+Keep a 3 m wide footpath clear of trees, and put dirt on it.
+
+<details>
+<summary>Show a solution</summary>
+
+Draw a **Landscape Spline** along the path and give its segments a **Layer Name** of Dirt with a width: the spline paints dirt and can deform the landscape slightly. In PCG, **Get Spline Data** for that spline (tag the actor and use **Get Actor Data** by tag), turn it into a volume with a radius (**Spline Sampler** with interior or a bounds expansion), and **Difference** it from the tree points. Now moving the spline reshapes both the path and the forest.
+</details>
+
+### 2. Biomes by height
+
+Pine trees high up, broadleaf trees in the valley.
+
+<details>
+<summary>Show a solution</summary>
+
+After sampling, use **Attribute Filter** (or **Filter Data By Attribute**) on the points' Z position (`$Position.Z`): above a threshold → pine branch, below → broadleaf branch. Blend the boundary with **Density Remap** by height and a random filter so it isn't a hard line. Each branch has its own Static Mesh Spawner list.
+</details>
+
+### 3. Performance budget
+
+The valley runs at 40 fps with all foliage. Name four things to check before reducing density.
+
+<details>
+<summary>Show a solution</summary>
+
+1. **Shadows**: turn off shadow casting on small bushes and grass. 2. **Cull distances**: set start/end cull distance per foliage type so small things vanish far away. 3. **Nanite** for rocks and, where supported, foliage meshes; otherwise make sure LODs exist and are used. 4. **Overdraw** from masked leaves: check the **Quad Overdraw** / shader complexity view; fewer, larger leaf cards help. Then profile (lesson 10-1) to see whether it's GPU-bound before guessing.
+</details>

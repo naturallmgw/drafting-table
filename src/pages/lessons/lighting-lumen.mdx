@@ -1,0 +1,252 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Lighting with Lumen: a courtyard from morning to night"
+sheet: l
+module: l3
+meta: about 2½ hours · after lesson 8-1 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "Good lighting does more for a scene than any texture. You'll build outdoor light from the pieces Unreal provides (sun, sky atmosphere, sky light, fog and clouds), let Lumen handle bounced light and reflections, control brightness with exposure and post process, add indoor lights with care for cost, and write a C++ time-of-day actor that moves the sun from morning through noon to night with curves for colour and strength."
+video: sfMG746hk3k
+videoNote: "A quick, practical route to realistic Lumen lighting. This lesson explains each part and adds a time-of-day system in C++."
+next:
+  href: lessons/landscapes-pcg/
+  label: "Next: landscapes, foliage, Nanite and PCG"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Sun, sky and bounce
+
+<Fig name="l3-lighting" wide caption="The <b>directional light</b> is the sun; its angle drives the <b>sky atmosphere</b>'s colour (blue at noon, orange at sunset). The <b>sky light</b> captures that sky as soft ambient light. <b>Lumen</b> computes light bouncing off surfaces (global illumination) and reflections, in real time, so moving the sun relights the courtyard immediately." />
+
+| Actor | Role | Key settings |
+|---|---|---|
+| **Directional Light** | The sun (or moon) | Intensity in lux (sun ≈ 75,000–120,000 for real-world values, or ~10 with auto exposure defaults), **Atmosphere Sun Light** on |
+| **Sky Atmosphere** | Physically based sky and aerial perspective | Usually defaults |
+| **Sky Light** | Ambient light from the sky | **Real Time Capture** on, Movable |
+| **Exponential Height Fog** | Depth and haze; volumetric fog for light shafts | Density, **Volumetric Fog** |
+| **Volumetric Cloud** | 3D clouds lit by the sun | Layer height, a cloud material |
+| **Post Process Volume** | Exposure, bloom, colour grading, Lumen settings | **Infinite Extent (Unbound)** |
+
+<Callout kind="unity" title="Coming from Unity?">
+Lumen is like having HDRP's real-time GI and screen space plus ray-traced reflections switched on together, with no light baking. The Directional Light, Sky Light and Post Process Volume map closely to HDRP's Directional Light, Visual Environment/Physically Based Sky and Volume overrides.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Outdoor light from scratch
+
+<Steps title="Build the sky">
+
+1. New level from the **Basic** template, or an **Empty Level**. If empty, add from **Window > Env. Light Mixer**: click **Create Sky Light**, **Create Atmospheric Light 0**, **Create Sky Atmosphere**, **Create Volumetric Cloud**, **Create Height Fog**. The mixer then shows all their main settings in one panel.
+2. Select the directional light and press <kbd>Ctrl</kbd> + <kbd>L</kbd>, then move the mouse: the sun moves and the sky changes colour with it.
+3. Check **Project Settings > Rendering**: **Dynamic Global Illumination Method** and **Reflection Method** are **Lumen** (the default for new projects). **Shadow Map Method**: **Virtual Shadow Maps**.
+4. Build a simple courtyard: walls, an archway, a roof over one side. Notice light bouncing from a sunlit wall into the shaded side: that's Lumen's GI.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Exposure and post process
+
+The eye adapts to darkness and brightness; so does the camera. **Auto exposure** makes a dark interior watchable and a bright noon not blinding, but it also makes everything look "medium". For control:
+
+<Steps title="Post Process Volume">
+
+1. Add a **Post Process Volume**, tick **Infinite Extent (Unbound)**.
+2. **Exposure > Metering Mode**: Auto Exposure Histogram. Set **Min EV100** and **Max EV100** close together (for example 8 and 12) so night stays dark and noon stays bright, instead of the camera cancelling your lighting out.
+3. **Lumen Global Illumination > Final Gather Quality** and **Lumen Scene Detail** trade quality for speed. Leave them at 1 until profiling (Sheet 10) says otherwise.
+4. **Color Grading > Global > Saturation / Contrast** and **Film** settings for the final look. Small changes; strong grades are better done with a LUT.
+
+</Steps>
+
+<Callout kind="warn" title="Lumen's limits">
+Lumen works best with meshes that have reasonable thickness (very thin walls leak light; double them up) and are within the **Lumen scene** range. Emissive materials light their surroundings, but small, bright emissives can be noisy: use real lights for important light sources. On low-end PCs and mobile, switch the GI method to **None** or a lower scalability level and rely on baked or simpler lighting (scalability in lesson 10-2).
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Indoor and local lights
+
+| Light | Use | Cost tip |
+|---|---|---|
+| **Point Light** | Bulbs, torches | Keep **Attenuation Radius** tight |
+| **Spot Light** | Lamps, flashlights | Narrow cones are cheaper |
+| **Rect Light** | Windows, screens, soft panels | More expensive; use sparingly |
+
+Every shadow-casting movable light costs. Turn off **Cast Shadows** on small fill lights, and use **IES profiles** on spotlights for realistic falloff. Light mobility: **Movable** is fully dynamic (needed with Lumen for moving lights); **Stationary** and **Static** matter for baked lighting, which most Lumen projects don't use.
+
+## <span class="sec-tag">Step 4</span>Time of day in C++
+
+<Code file="TimeOfDay.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "TimeOfDay.generated.h"
+
+class ADirectionalLight;
+class UCurveFloat;
+class UCurveLinearColor;
+
+// Drives the sun's angle, colour and intensity from a clock. Place one in the level.
+UCLASS()
+class MYGAME_API ATimeOfDay : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ATimeOfDay();
+    virtual void Tick(float DeltaSeconds) override;
+    virtual void OnConstruction(const FTransform& Transform) override;   // preview in the editor
+
+    UFUNCTION(BlueprintCallable, Category = "Time") void SetHour(float NewHour);
+    UFUNCTION(BlueprintPure, Category = "Time") float GetHour() const { return Hour; }
+
+protected:
+    UPROPERTY(EditInstanceOnly, Category = "Time") TObjectPtr<ADirectionalLight> Sun;
+
+    // 0–24. Drag it in the Details panel to preview any hour.
+    UPROPERTY(EditAnywhere, Category = "Time", meta = (ClampMin = "0", ClampMax = "24"))
+    float Hour = 9.f;
+
+    // Real minutes for a full day. 0 = time stands still.
+    UPROPERTY(EditAnywhere, Category = "Time") float DayLengthMinutes = 20.f;
+
+    // Compass direction the sun rises from, in degrees (yaw).
+    UPROPERTY(EditAnywhere, Category = "Time") float SunriseYaw = -90.f;
+
+    // Optional curves over 0–24 hours: brightness and colour of the sun.
+    UPROPERTY(EditAnywhere, Category = "Time") TObjectPtr<UCurveFloat> IntensityByHour;
+    UPROPERTY(EditAnywhere, Category = "Time") TObjectPtr<UCurveLinearColor> ColorByHour;
+
+private:
+    void ApplyHour();
+};
+```
+</Code>
+
+<Code file="TimeOfDay.cpp" on="Source/MyGame/Private">
+```cpp
+#include "TimeOfDay.h"
+#include "Engine/DirectionalLight.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Curves/CurveFloat.h"
+#include "Curves/CurveLinearColor.h"
+
+ATimeOfDay::ATimeOfDay()
+{
+    PrimaryActorTick.bCanEverTick = true;
+}
+
+void ATimeOfDay::OnConstruction(const FTransform& Transform)
+{
+    Super::OnConstruction(Transform);
+    ApplyHour();
+}
+
+void ATimeOfDay::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (DayLengthMinutes > 0.f)
+    {
+        const float HoursPerSecond = 24.f / (DayLengthMinutes * 60.f);
+        SetHour(FMath::Fmod(Hour + DeltaSeconds * HoursPerSecond, 24.f));
+    }
+}
+
+void ATimeOfDay::SetHour(float NewHour)
+{
+    Hour = FMath::Clamp(NewHour, 0.f, 24.f);
+    ApplyHour();
+}
+
+void ATimeOfDay::ApplyHour()
+{
+    if (!Sun)
+    {
+        return;
+    }
+    // 6:00 → sun on the horizon (pitch 0), 12:00 → overhead (−90), 18:00 → horizon again.
+    // The directional light shines along its forward vector, so negative pitch points down.
+    const float DayAngle = (Hour - 6.f) / 12.f * 180.f;         // 0 at sunrise, 180 at sunset
+    const FRotator SunRotation(-DayAngle, SunriseYaw, 0.f);
+    Sun->SetActorRotation(SunRotation);
+
+    ULightComponent* Light = Sun->GetLightComponent();
+    if (IntensityByHour)
+    {
+        Light->SetIntensity(IntensityByHour->GetFloatValue(Hour));
+    }
+    if (ColorByHour)
+    {
+        Light->SetLightColor(ColorByHour->GetLinearColorValue(Hour));
+    }
+}
+```
+</Code>
+
+<Steps title="Morning, noon and night">
+
+1. Build. Make the directional light **Movable**. Place a **Time Of Day** actor and set its **Sun** to the directional light.
+2. Make a **Float Curve** `C_SunIntensity`: 0 at 5:00, ramping to 10 at 9:00, 10 until 16:00, down to 0 at 19:00 (use lux values if you use physical exposure).
+3. Make a **Linear Color Curve** `C_SunColor`: warm orange at 6:00 and 18:00, white at noon.
+4. Drag **Hour** in the Details panel: the courtyard relights live in the editor (that's `OnConstruction`).
+5. At night, add a second directional light as the **moon** (dim, bluish, **Atmosphere Sun Light Index** 1) and turn up the **Sky Light**'s lower hemisphere or a dim **Sky Light Intensity** so it's dark but readable. Exercise 1 automates this.
+
+</Steps>
+
+<BP name="BP_TorchLamp" graph="Event Graph" rows={[
+  ['ev:Event Tick', 'fn:Get Hour|TimeOfDay', 'pure:Hour > 19 or Hour < 6', 'fn:Set Visibility|PointLight'],
+]} note="Lamps that switch on at dusk read the time from the same actor. (Better: bind to an event fired when day turns to night, so 200 lamps don't each tick.)" />
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Sky stays blue when the sun sets | Directional light isn't the atmosphere sun | Tick **Atmosphere Sun Light** |
+| Interior too bright or too dark when walking in | Auto exposure range too wide or too narrow | Tune Min/Max EV100 |
+| Light leaks through walls | Thin walls for Lumen | Thicker meshes, or two-sided walls |
+| Ambient light doesn't change with time | Sky light not capturing in real time | **Real Time Capture** on |
+| Noisy, flickering indirect light | Small bright emissives, low quality | Real lights for key sources; raise Final Gather Quality |
+| Frame rate drops near lamps | Many shadow-casting movable lights | Turn off shadows on fill lights; tighter radii |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does Lumen provide?', o:['Baked lightmaps','Real-time global illumination and reflections','Shadows only','Fog'], a:1, w:'Lumen computes bounced light and reflections dynamically.'},
+  {q:'Why does the sky turn orange at sunset?', o:['A colour grade','The Sky Atmosphere uses the sun light\'s angle','The fog','Lumen'], a:1, w:'The atmosphere simulates scattering for the sun direction.'},
+  {q:'What does the Sky Light do?', o:['Draws the sun','Captures the sky as soft ambient light','Makes clouds','Sets exposure'], a:1, w:'It lights shaded areas with the sky\'s colour.'},
+  {q:'A night scene keeps looking like dusk. Likely cause?', o:['Too few lights','Auto exposure brightening it; narrow the EV range','Lumen off','Wrong time zone'], a:1, w:'Exposure adapts to darkness unless limited.'},
+  {q:'Why does ATimeOfDay apply the hour in OnConstruction?', o:['Required','So dragging Hour in the editor previews the lighting','For networking','To save memory'], a:1, w:'Construction runs when properties change in the editor.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A moon
+
+At night the sun should set and a moon rise, opposite it.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a `Moon` directional light property. In `ApplyHour`, rotate the moon to `FRotator(-(DayAngle + 180), SunriseYaw, 0)`, so it's up when the sun is down. Set its intensity from a curve that's high at night and 0 by day, with a pale blue colour. Give it **Atmosphere Sun Light Index 1** so the atmosphere treats it as a second light, and set the sun's intensity to 0 at night (curve) so only one casts shadows at a time.
+</details>
+
+### 2. Events at dawn and dusk
+
+Raise events when day begins and ends, for lamps, music and AI.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnDayPhase, bool, bIsDay)` and a `bool bWasDay`. In `ApplyHour`, compute `const bool bIsDay = Hour >= 6 && Hour < 19;` and broadcast when it changes. Lamps bind once and toggle; the StateTree villager from 6-5 can read it; music switches tracks. Event-driven beats 200 lamps each ticking a comparison.
+</details>
+
+### 3. Indoor light that follows the sun
+
+The interior of a house should get darker when the sun goes down even with doors open. What do you rely on, and what might you add?
+
+<details>
+<summary>Show a solution</summary>
+
+With Lumen, light entering through doors and windows is the sun and sky bouncing in: when they dim, the interior dims automatically. You might add: a **Post Process Volume** for the interior with its own exposure limits (blend radius at the door) so the transition feels like eyes adjusting; and practical lights (lamps) switched on by the dusk event. For performance-limited targets without Lumen, bake two lighting scenarios or fake it with a sky light intensity driven by the time of day.
+</details>

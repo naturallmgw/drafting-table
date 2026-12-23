@@ -1,0 +1,329 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Niagara visual effects"
+sheet: l
+module: l5
+meta: about 3 hours · after lesson 8-2 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Niagara is Unreal's effects system: fire, sparks, smoke, magic, rain. You'll learn how a system is built from emitters and modules, build a muzzle flash, impact sparks that bounce, a campfire whose size gameplay can change, and a ribbon trail behind a sword or spell. Then you'll control them from C++: spawning pooled effects, setting user parameters, attaching to sockets, and switching off gracefully so smoke finishes instead of vanishing."
+video: SGoNF1UTD3I
+videoNote: "Building a muzzle flash in Niagara from an empty emitter. This lesson covers the system structure, more effects, and controlling them from C++."
+buildsOn:
+  - skeletal-meshes
+next:
+  href: lessons/sequencer/
+  label: "Next: Sequencer and cinematics"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Systems, emitters, modules
+
+<Fig name="l5-niagara" wide caption="A <b>system</b> (what you place or spawn) contains <b>emitters</b>; each emitter runs a stack of <b>modules</b> in stages: emitter spawn and update, then particle spawn and update, then a <b>renderer</b> (sprites, meshes, ribbons). <b>User parameters</b> on the system are the knobs gameplay turns." />
+
+| Term | Means |
+|---|---|
+| **System** | The asset you spawn; holds emitters and user parameters |
+| **Emitter** | One kind of particle (flames, sparks, smoke) with its own modules |
+| **Module** | One step: spawn rate, initial velocity, gravity, colour over life, collision |
+| **Renderer** | How particles draw: **Sprite** (camera-facing quad), **Mesh**, **Ribbon** (a strip through particles), **Light** |
+| **User parameter** | A value set from outside (`User.Intensity`) |
+| **Sim target** | **CPU** (collision with anything, events, fewer particles) or **GPU** (huge counts, depth-buffer collision) |
+| **Scalability** | Per-platform and distance-based culling, and particle count limits |
+
+<Callout kind="unity" title="Coming from Unity?">
+A Niagara system ≈ a parent Particle System with children (Shuriken) or a VFX Graph asset; modules ≈ Shuriken modules or VFX Graph blocks; GPU simulation ≈ VFX Graph; user parameters ≈ exposed properties.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Muzzle flash and impact sparks
+
+<Steps title="NS_MuzzleFlash">
+
+1. Right-click > **Niagara System** > **New system from selected emitters**, pick **Fountain** to start, or an empty system and add emitters. Name it `NS_MuzzleFlash`.
+2. Emitter **Flash**: **Emitter State** Life Cycle Self, **Loop Behavior Once**, duration 0.05 s. **Spawn Burst Instantaneous** 1. **Initialize Particle**: lifetime 0.05, sprite size 30–40, colour warm yellow × 20 (HDR so it blooms). Sprite renderer with a star-shaped flash texture, **Alignment** to velocity off.
+3. Emitter **Smoke**: burst 3, lifetime 0.6, small upward velocity, **Scale Sprite Size** growing, **Scale Color** alpha fading. Use **Sub UV** animation if your smoke texture is a flipbook.
+4. Emitter **Light**: add a **Light Renderer** to the flash emitter (radius 300, colour from the particle) for one frame of light on nearby walls.
+
+</Steps>
+
+<Steps title="NS_ImpactSparks">
+
+1. Add a **Vector** user parameter `Normal` to the system. Emitter **Sparks**, **CPU** sim: burst 15, **Add Velocity in Cone** with its cone axis bound to `User.Normal`, so sparks fly away from the surface that was hit.
+2. **Gravity Force**, **Drag** 1, **Collision** module (CPU: **Scene Depth** or **Ray Traced**/**Analytical Planes**; for bouncing on real geometry, CPU **Trace**). Restitution 0.4.
+3. Sprite renderer with **Alignment: Velocity Aligned**, a thin streak texture: sparks stretch along their motion.
+4. Add a small **Sub Emitter**-style debris emitter (mesh renderer with tiny chunks) for stone surfaces.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>A campfire with a gameplay knob
+
+<Steps title="NS_Campfire">
+
+1. Emitters **Flames** (GPU, spawn rate 60, curl noise force, colour over life yellow → red → transparent), **Sparks** (CPU, rare bursts upward), **Smoke** (slow, large, fading).
+2. In the system's **User Parameters**, add a float `Intensity` (default 1). On each emitter's **Spawn Rate**, click the dropdown on the value > **Multiply Float**: base rate × `User.Intensity`. Do the same for flame size.
+3. Add a **Linear Color** user parameter `Tint` and multiply the flame colour by it (a magic green fire for the same asset).
+
+</Steps>
+
+<Code file="Campfire.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Campfire.generated.h"
+
+class UNiagaraComponent;
+class UPointLightComponent;
+
+// A fire that can be fed, doused and relit. Drives Niagara and a flickering light from one value.
+UCLASS()
+class MYGAME_API ACampfire : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ACampfire();
+    virtual void Tick(float DeltaSeconds) override;
+
+    // 0 = out, 1 = normal, 2 = roaring. Changes smoothly.
+    UFUNCTION(BlueprintCallable, Category = "Fire") void SetTargetIntensity(float NewIntensity);
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere, Category = "Fire") TObjectPtr<UNiagaraComponent> Fire;
+    UPROPERTY(VisibleAnywhere, Category = "Fire") TObjectPtr<UPointLightComponent> Glow;
+
+    UPROPERTY(EditAnywhere, Category = "Fire") float TargetIntensity = 1.f;
+    UPROPERTY(EditAnywhere, Category = "Fire") float LightPerIntensity = 5000.f;
+    UPROPERTY(EditAnywhere, Category = "Fire") float FlickerAmount = 0.15f;
+    UPROPERTY(EditAnywhere, Category = "Fire") FLinearColor Tint = FLinearColor(1.f, 0.55f, 0.2f);
+
+private:
+    float Intensity = 0.f;
+    float FlickerTime = 0.f;
+};
+```
+</Code>
+
+<Code file="Campfire.cpp" on="Source/MyGame/Private">
+```cpp
+#include "Campfire.h"
+#include "NiagaraComponent.h"
+#include "Components/PointLightComponent.h"
+
+ACampfire::ACampfire()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    Fire = CreateDefaultSubobject<UNiagaraComponent>("Fire");
+    SetRootComponent(Fire);
+    Glow = CreateDefaultSubobject<UPointLightComponent>("Glow");
+    Glow->SetupAttachment(Fire);
+    Glow->SetRelativeLocation(FVector(0.f, 0.f, 60.f));
+}
+
+void ACampfire::BeginPlay()
+{
+    Super::BeginPlay();
+    Fire->SetVariableLinearColor("Tint", Tint);
+    Intensity = TargetIntensity;
+}
+
+void ACampfire::SetTargetIntensity(float NewIntensity)
+{
+    TargetIntensity = FMath::Clamp(NewIntensity, 0.f, 2.f);
+    if (TargetIntensity > 0.f && !Fire->IsActive())
+    {
+        Fire->Activate();   // relighting a doused fire
+    }
+}
+
+void ACampfire::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    Intensity = FMath::FInterpTo(Intensity, TargetIntensity, DeltaSeconds, 1.5f);
+    Fire->SetVariableFloat("Intensity", Intensity);   // the name matches User.Intensity
+
+    // Flicker: two sine waves at odd frequencies look less regular than one.
+    FlickerTime += DeltaSeconds;
+    const float Flicker = 1.f + FlickerAmount * (0.6f * FMath::Sin(FlickerTime * 13.f) + 0.4f * FMath::Sin(FlickerTime * 7.3f));
+    Glow->SetIntensity(Intensity * LightPerIntensity * Flicker);
+    Glow->SetLightColor(Tint);
+
+    if (Intensity < 0.02f && TargetIntensity <= 0.f && Fire->IsActive())
+    {
+        // Deactivate lets existing smoke finish; DeactivateImmediate would cut it off.
+        Fire->Deactivate();
+    }
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 3</span>Trails and pooled one-shots
+
+A ribbon trail follows a socket while an attack is active; one-shot effects (impacts) are spawned from a pool.
+
+<Code file="FXHelpers.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+#include "FXHelpers.generated.h"
+
+class UNiagaraSystem;
+class UNiagaraComponent;
+
+// Starts and stops a ribbon trail on a socket (sword tip, hand), e.g. from a montage notify state.
+UCLASS(ClassGroup = (FX), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UTrailComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(BlueprintCallable, Category = "FX") void StartTrail(FLinearColor Color);
+    UFUNCTION(BlueprintCallable, Category = "FX") void StopTrail();
+
+protected:
+    UPROPERTY(EditDefaultsOnly, Category = "FX") TObjectPtr<UNiagaraSystem> TrailSystem;
+    UPROPERTY(EditDefaultsOnly, Category = "FX") FName Socket = "BladeTip";
+
+private:
+    UPROPERTY() TObjectPtr<UNiagaraComponent> Active;
+};
+
+UCLASS()
+class MYGAME_API UFXLibrary : public UBlueprintFunctionLibrary
+{
+    GENERATED_BODY()
+
+public:
+    // Spawns a one-shot effect facing along Normal, from a pool, so rapid fire doesn't allocate.
+    UFUNCTION(BlueprintCallable, Category = "FX", meta = (WorldContext = "WorldContext"))
+    static UNiagaraComponent* SpawnImpact(const UObject* WorldContext, UNiagaraSystem* System, FVector Location, FVector Normal, float Scale = 1.f);
+};
+```
+</Code>
+
+<Code file="FXHelpers.cpp" on="Source/MyGame/Private">
+```cpp
+#include "FXHelpers.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "GameFramework/Character.h"
+#include "Components/SkeletalMeshComponent.h"
+
+void UTrailComponent::StartTrail(FLinearColor Color)
+{
+    const ACharacter* Character = Cast<ACharacter>(GetOwner());
+    if (!TrailSystem || !Character)
+    {
+        return;
+    }
+    StopTrail();
+    Active = UNiagaraFunctionLibrary::SpawnSystemAttached(TrailSystem, Character->GetMesh(), Socket,
+        FVector::ZeroVector, FRotator::ZeroRotator, EAttachLocation::SnapToTarget,
+        /*bAutoDestroy*/ true, /*bAutoActivate*/ true, ENCPoolMethod::AutoRelease);
+    if (Active)
+    {
+        Active->SetVariableLinearColor("Color", Color);
+    }
+}
+
+void UTrailComponent::StopTrail()
+{
+    if (Active)
+    {
+        // The ribbon stops growing and its tail fades out over its lifetime, then the pool takes it back.
+        Active->Deactivate();
+        Active = nullptr;
+    }
+}
+
+UNiagaraComponent* UFXLibrary::SpawnImpact(const UObject* WorldContext, UNiagaraSystem* System, FVector Location, FVector Normal, float Scale)
+{
+    if (!System)
+    {
+        return nullptr;
+    }
+    UNiagaraComponent* FX = UNiagaraFunctionLibrary::SpawnSystemAtLocation(WorldContext, System, Location,
+        Normal.Rotation(), FVector(Scale), /*bAutoDestroy*/ true, /*bAutoActivate*/ true, ENCPoolMethod::AutoRelease);
+    if (FX)
+    {
+        FX->SetVariableVec3("Normal", Normal);   // the sparks' cone axis
+    }
+    return FX;
+}
+```
+</Code>
+
+Add `"Niagara"` to `Build.cs`.
+
+`ENCPoolMethod::AutoRelease` keeps finished components in a per-world pool and reuses them. A minigun spawning 20 impacts a second then costs almost nothing in allocations. Never keep a pointer to an AutoRelease component after it finishes: it may already be serving another impact.
+
+<BP name="AM_SwordCombo" graph="Notify state (Blueprint)" rows={[
+  ['ev:Received Notify Begin', 'fn:Get Owner → Trail Component', 'fn:Start Trail|Color: white'],
+  ['ev:Received Notify End', 'fn:Get Owner → Trail Component', 'fn:Stop Trail'],
+]} note="A notify state on the sword montage from 5-3 turns the trail on for exactly the swing, the same way the hit window works." />
+
+<Callout kind="warn" title="Effects and performance">
+Overdraw (many large translucent sprites overlapping) is the usual cost, not particle count. Keep smoke sprites few and big rather than many and small, use **Scalability** settings (max distance, cull when not visible), and check with the **Shader Complexity** and **Quad Overdraw** views. GPU sims handle hundreds of thousands of sparks; CPU sims are better for a few with gameplay collisions.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Effect does nothing when spawned | Loops once already finished, or warm-up missing | Check emitter life cycle; preview in the system editor |
+| User parameter change ignored | Name mismatch (`Intensity` vs `User.Intensity` binding) | Bind modules to the user parameter; set by name without the "User." prefix |
+| Smoke vanishes instantly when stopped | `DeactivateImmediate` or destroying the actor | `Deactivate()` and let it finish |
+| Sparks fall through the floor | GPU depth collision off-screen, or no collision module | CPU trace collision for gameplay-important bits |
+| Crash / wrong effect after a while | Kept a pointer to a pooled component | Don't hold AutoRelease components |
+| Frame drops near effects | Overdraw | Fewer, larger sprites; scalability culling |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What is a Niagara emitter?', o:['A sound','One kind of particle within a system, with its own modules and renderer','A light','A material'], a:1, w:'Systems contain emitters.'},
+  {q:'How does gameplay change the campfire\'s size?', o:['By editing the asset','Through a user parameter set on the component','By scaling the actor only','It can\'t'], a:1, w:'User parameters are the gameplay interface.'},
+  {q:'Deactivate vs DeactivateImmediate?', o:['Same','Deactivate stops spawning and lets particles finish; Immediate removes them at once','Immediate is pooled','Deactivate destroys the actor'], a:1, w:'Graceful stops look better.'},
+  {q:'Why spawn impacts with ENCPoolMethod::AutoRelease?', o:['They look better','Components are reused from a pool instead of allocated each time','For networking','For Lumen'], a:1, w:'Pooling avoids allocation churn.'},
+  {q:'Which renderer makes a sword trail?', o:['Sprite','Mesh','Ribbon','Light'], a:2, w:'Ribbons draw strips through particles.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Rain that follows the camera
+
+Make rain around the player without filling the whole map.
+
+<details>
+<summary>Show a solution</summary>
+
+A GPU emitter spawning in a box 30 × 30 m above the camera, attached to the player camera manager or the pawn (local space off so drops don't move with the camera sideways). Velocity straight down with a little wind, short lifetime, **Velocity Aligned** streak sprites. Add **Collision** with scene depth and a **Collision Event** spawning splash particles (GPU events or a second emitter reading collision). Drive spawn rate with a `User.RainAmount`, the same value the material collection from 8-2 uses so ground wetness matches.
+</details>
+
+### 2. Shot trails
+
+Each rifle shot (lesson 4-5) should draw a quick tracer from the muzzle to the hit point.
+
+<details>
+<summary>Show a solution</summary>
+
+A system with one beam emitter: set its **Beam Emitter Setup** start to `User.Start` and end to `User.End` (or a ribbon with two particles). In the rifle's `Shoot`, spawn it pooled at the muzzle and set both vectors with `SetVariableVec3`. Lifetime 0.05–0.1 s. For many players or a minigun, a single persistent system receiving positions through a **Niagara Data Channel** (newer versions) is cheaper than spawning one per shot.
+</details>
+
+### 3. Fire that spreads
+
+Throwing oil on the campfire makes it roar for 5 seconds, then calm down.
+
+<details>
+<summary>Show a solution</summary>
+
+On overlap with an oil pickup (or a projectile hit), call `SetTargetIntensity(2)` and set a timer for 5 s that calls `SetTargetIntensity(1)`. Because the actor interpolates, the fire grows and shrinks smoothly. Add a short burst user parameter (a `User.Burst` float the sparks emitter reads in a **Spawn Burst** count) to throw extra sparks the moment oil lands, and a whoosh sound (lesson 8-7).
+</details>

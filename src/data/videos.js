@@ -76,4 +76,12 @@ export const VIDEOS = {
   A8nSGK0mXBM: { title: "UE5 Tutorial - Drag and Drop Inventory (Part 1)", channel: "SoftStoneGames", handle: '@SoftStoneGames', length: '', checked: '2026-12-23' },
   uQisYatymjg: { title: "Common UI tutorial - easy gamepad UI in Unreal Engine 5", channel: "Isbushka Oji", handle: '@isbushka-oji', length: '', checked: '2026-12-23' },
   scILSi9qvTk: { title: "Common UI - Activatable Widgets & Widget Stacks Tutorial", channel: "UI Made Simple", handle: '@UIMadeSimple', length: '', checked: '2026-12-23' },
+  SkNNkAALEA8: { title: "Unreal Engine 5 Material Editor Tutorial", channel: "Creativekit", handle: '@yourcreativekit', length: '', checked: '2026-12-23' },
+  rHMYL_0GFPU: { title: "How To Create A Dissolve Effect - Unreal Engine 5 Material Tutorial", channel: "Pitchfork Academy", handle: '@PitchforkAcademy', length: '', checked: '2026-12-23' },
+  sfMG746hk3k: { title: "Realistic Lighting in 15 Minutes - Unreal Engine 5 Lumen Tutorial", channel: "Tinkr Academy", handle: '@TinkrAcademy', length: '', checked: '2026-12-23' },
+  "8klqUw4pvSc": { title: "How To Create Landscapes In Unreal Engine 5", channel: "JemGames", handle: '@JemGames-Tutorials', length: '', checked: '2026-12-23' },
+  "9FHkjcowP-g": { title: "Scatter Trees & Grass with PCG in Unreal Engine 5 | Part 1", channel: "TUF", handle: '@TheUnrealForge', length: '', checked: '2026-12-23' },
+  SGoNF1UTD3I: { title: "Unreal Engine 5 - Muzzle Flash VFX - Niagara Tutorial", channel: "Gabriel Aguiar Prod.", handle: '@GabrielAguiarProd', length: '', checked: '2026-12-23' },
+  AXGcKi66ENc: { title: "How To Make & Trigger A Simple Cutscene | Unreal Engine 5 Tutorial", channel: "Fcb Dev", handle: '@FcbDev', length: '', checked: '2026-12-23' },
+  e2N0dRLHsGY: { title: "Footstep Sounds by Surface Type in Unreal Engine 5 (MetaSounds)", channel: "Tank Control Games", handle: '@tankcontrolgames', length: '', checked: '2026-12-23' },
 };

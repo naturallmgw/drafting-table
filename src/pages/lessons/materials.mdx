@@ -1,0 +1,151 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Materials and the Material Editor"
+sheet: l
+module: l1
+meta: about 2 hours · after Sheet 1 · no C++ · 5-question quiz · 3 exercises
+lede: "A material decides how a surface looks under light: its colour, whether it's metal, how rough or shiny it is, and its fine bumps. You'll learn the physically based (PBR) inputs and what real values look like, build materials from textures and maths in the node-based Material Editor, expose parameters, and make three: painted metal with worn edges, stone that darkens and shines when wet, and glass that glows."
+video: SkNNkAALEA8
+videoNote: "A tour of the Material Editor and how nodes feed the material's inputs. This lesson builds three complete materials with sensible PBR values."
+next:
+  href: lessons/material-instances/
+  label: "Next: material instances, functions and parameters"
+---
+import Fig from '../../components/Fig.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Inputs to a lit surface
+
+<Fig name="l1-material" wide caption="Textures and maths nodes on the left flow into the inputs of the material's result node. Base Color, Metallic, Roughness and Normal do most of the work. A packed <b>ORM</b> texture stores occlusion, roughness and metallic in its red, green and blue channels to save memory." />
+
+| Input | What it means | Typical values |
+|---|---|---|
+| **Base Color** | The surface colour without any lighting or shadow | Charcoal 0.04, concrete 0.5, fresh snow 0.85 (never pure 0 or 1) |
+| **Metallic** | Metal or not | 0 for dielectrics (wood, plastic, stone), 1 for bare metal |
+| **Specular** | Reflectivity of non-metals | Leave at 0.5 almost always |
+| **Roughness** | Micro-surface: mirror to matte | Chrome 0.05, varnished wood 0.3, concrete 0.8 |
+| **Normal** | Per-pixel direction, faking small bumps | From a normal map (blue-ish texture) |
+| **Emissive Color** | Light the surface gives off | Above 1 makes it bloom |
+| **Ambient Occlusion** | Baked crevice darkening | From the R channel of an ORM texture |
+
+<Callout kind="unity" title="Coming from Unity?">
+These are the same PBR inputs as URP/HDRP Lit: Albedo, Metallic, Smoothness (= 1 − Roughness), Normal, Emission. Unreal uses **roughness**, so invert any smoothness maps. Instead of picking a shader and filling slots, you build the shader yourself as a node graph, the way Shader Graph does.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>The Material Editor
+
+<Steps title="M_PaintedMetal">
+
+1. Content Browser > right-click > **Material**, name it `M_PaintedMetal`, double-click to open.
+2. The big node is the **result node**: its pins are the inputs from the table. The **Details** panel has the **Blend Mode** (Opaque, Masked, Translucent) and **Shading Model** (Default Lit, Unlit, Subsurface…).
+3. Hold <kbd>3</kbd> and click: a **Constant3Vector** (a colour). Connect it to **Base Color**. Hold <kbd>1</kbd> and click: a **Constant**; set 1 and connect to **Metallic**. Another constant 0.4 to **Roughness**.
+4. Press **Apply** (or Save) and look at the preview sphere. Drag the material onto a cube in the level.
+5. Right-click a constant > **Convert to Parameter**, name it `Roughness`. Parameters can be changed later without editing the graph (next lesson).
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>Textures and texture coordinates
+
+<Steps title="From constants to textures">
+
+1. Import a texture set (Fab and Quixel Megascans have free ones): `T_Metal_BaseColor`, `T_Metal_ORM`, `T_Metal_Normal`. Check the import: the ORM and other data maps must have **sRGB** off; normal maps get **Compression: Normalmap** automatically.
+2. Drag each texture into the graph to make **Texture Sample** nodes. BaseColor RGB → Base Color. ORM: **R** → Ambient Occlusion, **G** → Roughness, **B** → Metallic. Normal RGB → Normal.
+3. Add a **TexCoord** node (hold <kbd>U</kbd>) and a **Multiply** by a scalar parameter `Tiling`, into each sample's **UVs**. Tiling 2 repeats the texture twice across the surface.
+4. **Multiply** the base colour by a vector parameter `Tint`, so one texture can be red, blue or green paint.
+
+</Steps>
+
+<BP name="M_PaintedMetal" graph="Material graph" rows={[
+  ['fn:TexCoord', 'pure:Multiply|× Tiling (param)', 'fn:Texture Sample|T_Metal_BaseColor', 'pure:Multiply|× Tint (param)', 'ev:Base Color'],
+  ['fn:Texture Sample|T_Metal_ORM', 'pure:G', 'ev:Roughness'],
+  ['fn:Texture Sample|T_Metal_ORM', 'pure:B', 'ev:Metallic'],
+  ['fn:Texture Sample|T_Metal_Normal', 'ev:Normal'],
+]} note="Each row is one chain into a result pin. In the real editor the same TexCoord × Tiling feeds every sample's UVs." />
+
+### Worn edges
+
+Paint wears off on edges first. A cheap way: a **grunge mask** texture, sharpened with a **Power** or **Smooth Step**, used as the **Alpha** of **Lerp** nodes that blend between painted values (Tint colour, metallic 0, roughness 0.5) and bare metal (grey, metallic 1, roughness 0.25). The same mask drives all three, so where paint is gone the surface is metal in every way.
+
+## <span class="sec-tag">Step 3</span>Wet stone
+
+<Steps title="M_Stone with a Wetness parameter">
+
+1. Build a stone material the same way (BaseColor, ORM, Normal).
+2. Add a scalar parameter `Wetness` (0–1).
+3. Water darkens porous surfaces and makes them smoother: **Lerp** Base Color from the texture (A) to the texture **multiplied by 0.5** (B) with Alpha `Wetness`. **Lerp** Roughness from the texture to **0.1** with the same alpha.
+4. Puddles only collect in low areas: multiply `Wetness` by a mask from the texture's height or a **World Aligned Blend** that favours upward-facing surfaces (`VertexNormalWS` Z), so walls stay drier than floors.
+5. Slide Wetness in the material instance (next lesson) or from a rain system with a **Material Parameter Collection**.
+
+</Steps>
+
+## <span class="sec-tag">Step 4</span>Glowing glass
+
+<Steps title="M_GlowGlass">
+
+1. New material, **Blend Mode: Translucent**, **Lighting Mode: Surface TranslucencyVolume** (or Surface Forward Shading for shiny reflections).
+2. Base Color dark blue-green, Metallic 0, Roughness 0.05, **Opacity** 0.3.
+3. **Fresnel** node → multiply by a colour and a scalar `GlowStrength` (try 10) → **Emissive Color**. Fresnel is bright at glancing angles, so edges glow.
+4. With bloom on (it is by default), emissive values above 1 glow. With Lumen, emissive surfaces also light their surroundings a little.
+5. Translucency is costly (overdraw). For a window pane that's fine; for a forest of glass leaves, use **Masked** instead.
+
+</Steps>
+
+<Callout kind="warn" title="Shader permutations">
+Every material compiles into shaders for every use (static mesh, skeletal mesh, Niagara…) and quality level. A huge graph or dozens of unique materials slows compile times and can cost memory. Next lesson's **master material + instances** is the standard cure.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Roughness or metallic look washed out | Data texture imported with sRGB on | Turn sRGB off on ORM / masks |
+| Lighting looks inverted on bumps | Normal map with the wrong green channel (DirectX vs OpenGL) | Tick **Flip Green Channel** on the texture |
+| Everything looks plastic | Specular changed, or metallic between 0 and 1 | Specular 0.5; metallic 0 or 1 |
+| Surface too bright or black | Base colour at 0 or 1 | Keep albedo between about 0.04 and 0.9 |
+| Material grey and checkered in the level | Still compiling shaders | Wait for compile; see the bottom-right counter |
+| Translucent object sorts wrong | Translucency sorting | Use Masked where possible; adjust Translucency Sort Priority |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'A wooden table: what should Metallic be?', o:['1','0','0.5','It depends on the light'], a:1, w:'Non-metals are 0.'},
+  {q:'Which input makes a surface look like a mirror when set near 0?', o:['Metallic','Roughness','Specular','Opacity'], a:1, w:'Low roughness means sharp reflections.'},
+  {q:'Why turn sRGB off for an ORM texture?', o:['It\'s smaller','It stores data, not colour, so it must not be gamma-corrected','To flip the green channel','For translucency'], a:1, w:'sRGB conversion would distort the stored values.'},
+  {q:'Wet stone should become…', o:['Lighter and rougher','Darker and smoother','Metallic','Translucent'], a:1, w:'Water darkens porous surfaces and smooths them.'},
+  {q:'What makes an emissive surface bloom?', o:['Metallic 1','Emissive values above 1 with bloom on','Roughness 0','Translucent blend mode'], a:1, w:'Bright emissive passes the bloom threshold.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Real-world values
+
+You have a rusty iron pipe. Sketch the material's values for clean iron areas and for rust.
+
+<details>
+<summary>Show a solution</summary>
+
+**Clean iron**: Base Color dark grey about (0.53, 0.51, 0.49) (metals use their reflectance colour as base colour), Metallic 1, Roughness 0.3–0.5. **Rust**: Base Color orange-brown about (0.35, 0.16, 0.06), Metallic **0** (rust is an oxide, not metal), Roughness 0.8–0.9. Blend the two with a rust mask (a grunge texture, plus extra rust where the pipe's normal points down so drips gather). One mask drives colour, metallic and roughness together.
+</details>
+
+### 2. Triplanar rock
+
+Your rock mesh has stretched texture on steep sides because its UVs are poor. How can the material avoid UVs?
+
+<details>
+<summary>Show a solution</summary>
+
+Use **World Aligned Texture** (or the **WorldAlignedBlend** functions): the texture is projected from the X, Y and Z axes in world space and blended by the surface normal, so no stretching appears whatever the UVs. It costs three samples per texture instead of one, so use it on rocks and cliffs, not everything. For normals, use **World Aligned Normal**, which handles the direction of each projection.
+</details>
+
+### 3. Debug a dark material
+
+An artist's material looks much darker in the level than in their painting app. List three checks.
+
+<details>
+<summary>Show a solution</summary>
+
+1. **Base colour range**: their texture may already include baked shading (ambient occlusion or light), which darkens it twice; base colour should be flat albedo. 2. **sRGB settings**: a colour texture with sRGB **off** looks dark and saturated. 3. **Exposure and lighting**: compare under the same light: auto exposure, a missing Sky Light, or no Lumen GI makes everything darker. Use **Lit / Base Color** view modes (in the viewport's View Mode menu) to check the albedo alone.
+</details>

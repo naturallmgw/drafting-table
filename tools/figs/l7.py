@@ -1,0 +1,13 @@
+from svg import Fig
+f = Fig(900, 360)
+f.text(20, 28, 'Footsteps by surface, and music that follows the fight', size=15, weight=700, mono=False)
+f.box(40, 70, 170, 50, 'Footstep notify', col='g', size=12)
+f.box(250, 70, 170, 50, 'Trace down', col='c', sub='physical material', size=12)
+f.box(460, 70, 200, 50, 'MS_Footstep', col='i', sub='input: Surface (int)', size=12)
+f.arrow(210, 95, 248, 95, stroke='ink'); f.arrow(420, 95, 458, 95, stroke='ink')
+f.lines(690, 70, ['grass → soft, 4 variations', 'stone → hard, 5 variations', 'metal → ring, 3 variations', 'random pitch ±5%'], size=11)
+f.text(40, 190, 'Combat music: one MetaSound, intensity 0 → 1', size=12.5, weight=700)
+f.path('M40 300 L160 300 C220 300, 230 220, 300 220 L560 220 C640 220, 660 300, 740 300 L860 300', stroke='acc', sw=2.5)
+f.text(80, 320, 'explore', size=11, fill='mute'); f.text(380, 210, 'combat: drums fade in', size=11); f.text(760, 320, 'calm again', size=11, fill='mute')
+f.note(40, 350, 'enemies alerted → SetFloatParameter("Intensity", 1); all calm → 0 over 4 s', size=13)
+f.save('l7-audio')

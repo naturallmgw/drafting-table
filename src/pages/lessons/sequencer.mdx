@@ -1,0 +1,280 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Sequencer and cinematics: an intro cutscene"
+sheet: l
+module: l6
+meta: about 2½ hours · after Sheet 5 · 2 C++ files · 5-question quiz · 3 exercises
+lede: "Sequencer is Unreal's timeline editor for cutscenes, scripted moments and trailers. You'll build a 20-second intro: cinematic cameras with real lens settings, camera cuts, a character walking and waving, a gate opening, music, and an event at the end. Then you'll play it from gameplay with a C++ trigger that locks input, hides the HUD, can be skipped, and hands control back smoothly, and render a trailer shot with Movie Render Queue."
+video: AXGcKi66ENc
+videoNote: "Making a simple cutscene and triggering it in game. This lesson adds cinematic cameras, skipping and a clean hand-over in C++."
+next:
+  href: lessons/audio-metasounds/
+  label: "Next: audio and MetaSounds"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Tracks on a timeline
+
+<Fig name="l6-sequencer" wide caption="A <b>Level Sequence</b> holds <b>tracks</b> for actors in the level: transforms, animations, properties, audio, events. The <b>Camera Cuts</b> track picks which camera is live; the last cut blends into the player's own camera so gameplay begins without a jump." />
+
+| Piece | Job |
+|---|---|
+| **Level Sequence** | The asset: tracks, keys, length, frame rate |
+| **Possessable** | A track bound to an actor already in the level |
+| **Spawnable** | An actor that exists only while the sequence plays |
+| **Cine Camera Actor** | A camera with focal length, aperture, focus distance, filmback |
+| **Camera Cuts track** | Switches the view between cameras |
+| **Event track** | Calls functions at a frame (open a door, start a fight) |
+| **Shots / subsequences** | Split a long cinematic into parts, like a film edit |
+
+<Callout kind="unity" title="Coming from Unity?">
+Sequencer ≈ **Timeline**, Cine Camera ≈ **Cinemachine virtual camera** with a physical camera, Camera Cuts ≈ a Cinemachine Track, Event track ≈ Signal track, Movie Render Queue ≈ Recorder.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Make the sequence
+
+<Steps title="LS_Intro">
+
+1. Toolbar **Cinematics** (clapperboard icon) > **Add Level Sequence**, name it `LS_Intro`. The Sequencer editor opens.
+2. In the viewport, place a **Cine Camera Actor** looking at the gate, `Cam_Wide`. Its **Lens Settings**: focal length 24 mm for wide, 85 mm for close-ups; **Focus Method: Tracking** on the main character for automatic focus.
+3. **+ Track > Camera Cuts**, then click the camera icon on the track to bind `Cam_Wide` from 0 s to 8 s. Add `Cam_Close` (85 mm) for 8–15 s.
+4. Animate the wide camera: select its track, at frame 0 press <kbd>S</kbd> on the **Transform** (or click the key icon), move the timeline to 8 s, move the camera (slow dolly), key again.
+5. Drag the guard from the Outliner into the Sequencer to make it a **possessable**. **+ Animation** → walk clip from 2 s, wave from 9 s. Its **Transform** keys move it along the path.
+6. Add the gate: a **Transform** track rotating its doors open between 10 and 14 s.
+7. **+ Track > Audio**, add music from 0 s. **+ Track > Event Track**, add a key at 19.5 s named `IntroFinished` (it'll call a function on the level's director Blueprint).
+8. Set the sequence's end to 20 s (drag the red end marker).
+
+</Steps>
+
+<Callout kind="tip" title="Keys and curves">
+Select keys and press <kbd>1</kbd>–<kbd>5</kbd> for interpolation types (auto, user, break, linear, constant). Open the **Curve Editor** for camera moves: ease-in and ease-out tangents are the difference between "a camera moved" and "a camera operator moved it".
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Hand over to the player camera
+
+The last camera cut should blend into gameplay: add a third cut at 15 s using a camera placed where the player's camera will be, then in the sequence's **Camera Cuts** track enable **Can Blend** and set the ease-out at the end. When the sequence ends, the view blends from the last cinematic camera back to the player's camera over that time instead of snapping.
+
+## <span class="sec-tag">Step 3</span>Play it from gameplay
+
+<Code file="CutsceneTrigger.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "CutsceneTrigger.generated.h"
+
+class UBoxComponent;
+class ULevelSequence;
+class ULevelSequencePlayer;
+class ALevelSequenceActor;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnCutsceneFinished);
+
+// Plays a level sequence once when the player walks in. Locks input, hides the player and HUD, can be skipped.
+UCLASS()
+class MYGAME_API ACutsceneTrigger : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ACutsceneTrigger();
+
+    UFUNCTION(BlueprintCallable, Category = "Cutscene") void Play();
+    UFUNCTION(BlueprintCallable, Category = "Cutscene") void Skip();
+    UFUNCTION(BlueprintPure, Category = "Cutscene") bool IsPlaying() const;
+
+    UPROPERTY(BlueprintAssignable, Category = "Cutscene") FOnCutsceneFinished OnFinished;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere, Category = "Cutscene") TObjectPtr<UBoxComponent> Trigger;
+    UPROPERTY(EditAnywhere, Category = "Cutscene") TObjectPtr<ULevelSequence> Sequence;
+    UPROPERTY(EditAnywhere, Category = "Cutscene") bool bPlayOnce = true;
+    UPROPERTY(EditAnywhere, Category = "Cutscene") bool bSkippable = true;
+
+private:
+    UFUNCTION() void HandleOverlap(UPrimitiveComponent* OverlappedComp, AActor* Other, UPrimitiveComponent* OtherComp,
+                                   int32 OtherBodyIndex, bool bFromSweep, const FHitResult& Sweep);
+    UFUNCTION() void HandleFinished();
+
+    UPROPERTY() TObjectPtr<ULevelSequencePlayer> Player;
+    UPROPERTY() TObjectPtr<ALevelSequenceActor> SequenceActor;
+    bool bHasPlayed = false;
+};
+```
+</Code>
+
+<Code file="CutsceneTrigger.cpp" on="Source/MyGame/Private">
+```cpp
+#include "CutsceneTrigger.h"
+#include "Components/BoxComponent.h"
+#include "LevelSequence.h"
+#include "LevelSequencePlayer.h"
+#include "LevelSequenceActor.h"
+#include "Kismet/GameplayStatics.h"
+#include "GameFramework/PlayerController.h"
+
+ACutsceneTrigger::ACutsceneTrigger()
+{
+    Trigger = CreateDefaultSubobject<UBoxComponent>("Trigger");
+    SetRootComponent(Trigger);
+    Trigger->SetBoxExtent(FVector(200.f));
+    Trigger->SetCollisionProfileName("Trigger");
+}
+
+void ACutsceneTrigger::BeginPlay()
+{
+    Super::BeginPlay();
+    Trigger->OnComponentBeginOverlap.AddDynamic(this, &ACutsceneTrigger::HandleOverlap);
+
+    if (Sequence)
+    {
+        FMovieSceneSequencePlaybackSettings Settings;
+        Settings.bAutoPlay = false;
+        Settings.bDisableMovementInput = true;   // the player can't walk away mid-scene
+        Settings.bDisableLookAtInput = true;
+        Settings.bHidePlayer = true;             // the sequence has its own version of the hero
+        Settings.bHideHud = true;
+        // The out-parameter needs a raw pointer: a TObjectPtr can't bind to ALevelSequenceActor*&.
+        ALevelSequenceActor* OutActor = nullptr;
+        Player = ULevelSequencePlayer::CreateLevelSequencePlayer(this, Sequence, Settings, OutActor);
+        SequenceActor = OutActor;
+        if (Player)
+        {
+            Player->OnFinished.AddDynamic(this, &ACutsceneTrigger::HandleFinished);
+        }
+    }
+}
+
+void ACutsceneTrigger::HandleOverlap(UPrimitiveComponent* OverlappedComp, AActor* Other, UPrimitiveComponent* OtherComp,
+                                     int32 OtherBodyIndex, bool bFromSweep, const FHitResult& Sweep)
+{
+    const APawn* Pawn = Cast<APawn>(Other);
+    if (Pawn && Pawn->IsPlayerControlled())
+    {
+        Play();
+    }
+}
+
+void ACutsceneTrigger::Play()
+{
+    if (!Player || Player->IsPlaying() || (bPlayOnce && bHasPlayed))
+    {
+        return;
+    }
+    bHasPlayed = true;
+    Player->Play();
+}
+
+bool ACutsceneTrigger::IsPlaying() const
+{
+    return Player && Player->IsPlaying();
+}
+
+void ACutsceneTrigger::Skip()
+{
+    if (bSkippable && IsPlaying())
+    {
+        // Jump to the last frame so end-state keys (the gate open, the guard in place) are applied,
+        // then stop; OnFinished fires as if it had played through.
+        Player->GoToEndAndStop();
+    }
+}
+
+void ACutsceneTrigger::HandleFinished()
+{
+    OnFinished.Broadcast();
+}
+```
+</Code>
+
+Two details in there matter for players:
+
+- **`GoToEndAndStop`** rather than `Stop`: skipping must leave the world as the cutscene would (gate open, guard at his post). Stopping halfway leaves things in between.
+- The **playback settings** do the input and HUD handling, and undo it when the sequence ends: no manual `DisableInput` that you might forget to re-enable.
+
+Add `"LevelSequence"` and `"MovieScene"` to `Build.cs`.
+
+<Steps title="Wire it in">
+
+1. Build. Place a **Cutscene Trigger** at the start of the level, set **Sequence** to `LS_Intro`. (For a level intro, call **Play** from the level Blueprint's BeginPlay instead of using the box.)
+2. In the player controller, bind `IA_Skip` (any key / Start) to **Skip** on the active trigger, shown with a "Hold to skip" prompt (a hold trigger from 1-6 stops accidental skips).
+3. The sequence's `IntroFinished` event: in the **Director Blueprint** (Sequencer toolbar > Open Director Blueprint), add the event and call whatever starts gameplay, for example spawning the first enemies.
+4. Play. The scene runs, then the view blends into your character and you can move.
+
+</Steps>
+
+<BP name="LS_Intro (Director)" graph="Event Graph" rows={[
+  ['ev:IntroFinished (event key at 19.5 s)', 'fn:Get Actor Of Class|BP_EncounterManager', 'fn:Start Wave|1'],
+]} note="The event track is how a sequence reaches back into gameplay. Keep heavy logic in gameplay classes; the director only calls them." />
+
+## <span class="sec-tag">Step 4</span>Render a trailer shot
+
+<Steps title="Movie Render Queue">
+
+1. **Edit > Plugins**: enable **Movie Render Queue** (and **Movie Render Queue Additional Render Passes** if you want extra passes).
+2. In Sequencer, click the clapperboard **Render** button and choose Movie Render Queue, or **Window > Cinematics > Movie Render Queue**.
+3. Add `LS_Intro`, set the output (PNG sequence or ProRes), resolution 3840 × 2160, and **Anti-aliasing** spatial 1 / temporal 8 for clean motion. Add **Console Variables** for higher Lumen quality if needed.
+4. Render. Frames render offline, so quality settings far above real time are fine for trailers.
+
+</Steps>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| View snaps back at the end | No blend on the last cut | **Can Blend** and an ease-out on the camera cut |
+| Player walks during the cutscene | Input not disabled | Playback settings: disable movement/look input |
+| Actors jump back after skipping | `Stop` used, or "restore state" on tracks | `GoToEndAndStop`; set tracks' **When Finished** to Keep State |
+| Possessed actor missing in a packaged build | Track bound to an actor in another sublevel | Bind actors in the same level, or use spawnables |
+| Cutscene plays every time you re-enter | Not marked played | `bPlayOnce`; save it if it must survive reloads |
+| Camera looks "gamey" | Wide lens everywhere, linear moves | Longer lenses for close-ups, eased curves, depth of field |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which track decides which camera the player sees?', o:['Transform','Camera Cuts','Event','Audio'], a:1, w:'Camera Cuts switches the active view.'},
+  {q:'Possessable vs spawnable?', o:['Same thing','Possessables are existing level actors; spawnables exist only during the sequence','Spawnables are cameras','Possessables are sounds'], a:1, w:'Spawnables are created and destroyed by the sequence.'},
+  {q:'Why GoToEndAndStop when skipping?', o:['It\'s faster','So the world ends in the cutscene\'s final state','To restart','For audio'], a:1, w:'Skipping should leave things as they would be after playing.'},
+  {q:'How does a sequence call gameplay code at a moment?', o:['It can\'t','An Event track key calling the director Blueprint','A Transform key','Camera Cuts'], a:1, w:'Event tracks fire functions at frames.'},
+  {q:'What is Movie Render Queue for?', o:['Playing cutscenes in game','Rendering sequences offline at high quality for trailers or film','Packaging','Recording gameplay audio'], a:1, w:'It renders frames offline.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Cutscene with the player's own character
+
+The player chose a helmet and a red outfit. The cutscene should show their character, not a default one.
+
+<details>
+<summary>Show a solution</summary>
+
+Instead of a spawnable hero, give the sequence a possessable binding for the hero and, before playing, rebind it to the player's actual pawn: `SequenceActor->SetBindingByTag("Hero", { PlayerPawn })` (tag the binding in Sequencer with **Tags > Hero**). Don't hide the player in the playback settings. The cutscene now animates their real character with their outfit; animation tracks play on it through a **Slot** in its Animation Blueprint.
+</details>
+
+### 2. Dialogue with subtitles
+
+Add two lines of dialogue with subtitles.
+
+<details>
+<summary>Show a solution</summary>
+
+Import the voice lines as **Dialogue Waves** (or Sound Waves with **Subtitles** entries), and put them on the Audio track. Turn on subtitles in the game (`UGameplayStatics::SetSubtitlesEnabled(true)`), and add a subtitle widget, or rely on the engine's default subtitle display. Localise the subtitle text (lesson 10-3) so other languages get their own lines. Keep a subtitle setting in the 7-2 settings screen.
+</details>
+
+### 3. Scripted in-game moment
+
+The ceiling collapses as the player crosses a hall, without taking camera control. How?
+
+<details>
+<summary>Show a solution</summary>
+
+A Level Sequence with no Camera Cuts track: it animates the debris actors (or triggers a Chaos destruction field via an event), plays sound, and fires an event to shake the camera (lesson 4-6's camera shake). Play it from a trigger with input **not** disabled and the player **not** hidden. Sequences are not only for cutscenes: any timed, authored sequence of changes works well in Sequencer.
+</details>

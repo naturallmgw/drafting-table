@@ -788,6 +788,8 @@ class URotatingMovementComponent : public UActorComponent { public: FRotator Rot
 class USplineComponent : public USceneComponent { public: float GetSplineLength() const; FVector GetLocationAtDistanceAlongSpline(float D, int Space) const; FRotator GetRotationAtDistanceAlongSpline(float D, int Space) const; FTransform GetTransformAtDistanceAlongSpline(float D, int Space, bool bScale = false) const; int32 GetNumberOfSplinePoints() const; FVector GetLocationAtSplinePoint(int32 I, int Space) const; float GetDistanceAlongSplineAtSplinePoint(int32 I) const; void SetClosedLoop(bool b, bool bUpdate = true); bool IsClosedLoop() const; float FindInputKeyClosestToWorldLocation(const FVector& L) const; float GetDistanceAlongSplineAtSplineInputKey(float K) const; };
 namespace ESplineCoordinateSpace { enum Type { Local, World }; }
 class ULightComponent : public USceneComponent { public: void SetIntensity(float I); void SetLightColor(FLinearColor C, bool bSRGB = true); float Intensity = 1; };
+class UDirectionalLightComponent : public ULightComponent { public: void SetAtmosphereSunLight(bool b); };
+class USkyLightComponent : public ULightComponent { public: void RecaptureSky(); bool bRealTimeCapture = false; };
 class UPointLightComponent : public ULightComponent { public: void SetAttenuationRadius(float R); };
 class USpotLightComponent : public UPointLightComponent { public: void SetInnerConeAngle(float A); void SetOuterConeAngle(float A); };
 class UAudioComponent : public USceneComponent { public: void Play(float StartTime = 0); void Stop(); void FadeIn(float D, float Vol = 1, float Start = 0); void FadeOut(float D, float Vol); bool IsPlaying() const; void SetSound(USoundBase* S); void SetVolumeMultiplier(float V); void SetPitchMultiplier(float P); void SetFloatParameter(FName N, float V); void SetBoolParameter(FName N, bool V); void SetIntParameter(FName N, int32 V); void SetTriggerParameter(FName N); };
@@ -868,3 +870,6 @@ class UPlayer : public UObject {};
 class UNetConnection : public UPlayer { public: FString LowLevelGetRemoteAddress(bool bAppendPort = false); };
 
 #include "UE_Gameplay.h"
+class ALight : public AActor { public: ULightComponent* GetLightComponent() const; };
+class ADirectionalLight : public ALight { public: UDirectionalLightComponent* GetComponent() const; };
+class ASkyLight : public AActor { public: USkyLightComponent* GetLightComponent() const; };

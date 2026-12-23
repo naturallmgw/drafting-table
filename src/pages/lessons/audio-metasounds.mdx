@@ -1,0 +1,329 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Audio and MetaSounds: footsteps and combat music"
+sheet: l
+module: l7
+meta: about 2½ hours · after lessons 5-3 and 7-2 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Sound tells players where things are and how to feel. You'll set up sound waves, cues, attenuation and spatialisation, route everything through the sound classes from 7-2, and build MetaSounds: a footstep that picks random variations by surface, and a music piece with an intensity input that brings drums in when a fight starts. C++ plays footsteps from animation notifies by tracing the floor's physical material, and a music component follows how many enemies are hunting the player."
+video: e2N0dRLHsGY
+videoNote: "Footsteps that change by surface type using MetaSounds. This lesson does the surface detection in a C++ notify and adds combat-reactive music."
+buildsOn:
+  - menus-settings
+next:
+  href: lessons/networking-basics/
+  label: "Next sheet: how Unreal networking works"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>From a step to a sound, from a fight to the music
+
+<Fig name="l7-audio" wide caption="A <b>footstep notify</b> in the walk animation traces down, reads the floor's <b>physical material</b> and plays <b>MS_Footstep</b> with a Surface input; the MetaSound picks a random variation for that surface. Music is one MetaSound with an <b>Intensity</b> input from 0 (exploring) to 1 (combat), raised and lowered by gameplay." />
+
+| Asset | Is |
+|---|---|
+| **Sound Wave** | An imported audio file |
+| **Sound Cue** | The older node graph (random, modulate, mix); still works |
+| **MetaSound Source** | A programmable sound: a graph that generates audio, with inputs gameplay sets |
+| **Sound Attenuation** | How a sound fades with distance, spatialises and is occluded |
+| **Sound Class** / **Sound Mix** | Grouping and volume control (7-2) |
+| **Sound Concurrency** | Limits how many of one sound play at once ("max 6 gunshots") |
+
+<Callout kind="unity" title="Coming from Unity?">
+Sound Wave ≈ **AudioClip**; Audio Component ≈ **AudioSource**; Attenuation ≈ the AudioSource's 3D settings; Sound Class + Mix ≈ **Audio Mixer** groups and snapshots. MetaSounds have no built-in Unity equivalent; they're closer to middleware like FMOD or Wwise events with parameters.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>3D sound basics
+
+<Steps title="Attenuation and classes">
+
+1. Import footstep and music WAV files (16-bit or 24-bit, 44.1 or 48 kHz). Mono for 3D sounds (they're positioned anyway), stereo for music and UI.
+2. Create **Sound Attenuation** `SA_Footsteps`: **Inner Radius** 100, **Falloff Distance** 1500, **Spatialization** on, **Occlusion** on (sounds behind walls get muffled; uses traces).
+3. Create `SA_Ambient` with larger distances for waterfalls and machines.
+4. Every sound's **Class**: Effects or Music from lesson 7-2, so the volume sliders work.
+5. Place an **Ambient Sound** actor with a looping waterfall; walk around it in play: it pans and fades.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>MetaSounds
+
+<Steps title="MS_Footstep">
+
+1. **Edit > Plugins**: MetaSounds is on by default in UE5. Right-click > **Audio > MetaSound Source**, name it `MS_Footstep`. It's one-shot by default (has an **On Finished** output).
+2. Add an **Input** `Surface` (Int32), and three **Random Get (WaveAsset:Array)** nodes, one per surface, each holding that surface's variations.
+3. Send **On Play** through a **Trigger Select** node with `Surface` as its index, so only the matching surface's **Random Get** fires. Each feeds its own **Wave Player (Mono)**; mix the three players into the output (only one ever plays).
+4. Randomise: **Random Float** 0.95–1.05 into the wave player's **Pitch Shift** (in semitones, use ±0.5), and a random **Gain** 0.8–1. No two steps sound identical.
+5. Set the source's **Attenuation** to `SA_Footsteps` and **Class** to Effects.
+
+</Steps>
+
+<Steps title="MS_CombatMusic">
+
+1. New MetaSound Source, **Looping**. Input `Intensity` (float 0–1).
+2. Two **Wave Player (Stereo)** nodes, looping: `Music_Explore` and `Music_Drums` (same tempo and length so they stay in sync).
+3. Gain of explore = `1 − Intensity × 0.5`; gain of drums = `Intensity`. **Interpolate** (or **InterpTo**) the input so jumps are smoothed inside the sound.
+4. Mix (**Stereo Mixer**) into the output. One sound, two layers, one knob.
+
+</Steps>
+
+<BP name="MS_CombatMusic" graph="MetaSound graph" rows={[
+  ['ev:Input: Intensity', 'pure:InterpTo|2 s', 'pure:Gain → Drums', 'fn:Wave Player|Music_Drums (loop)', 'fn:Stereo Mixer'],
+  ['ev:On Play', 'fn:Wave Player|Music_Explore (loop)', 'pure:Gain|1 − 0.5 × Intensity', 'fn:Stereo Mixer', 'ev:Out Left / Right'],
+]} note="Both loops start on the same trigger and never stop; only their gains change, so the drums come in exactly on the beat." />
+
+## <span class="sec-tag">Step 3</span>Footstep notify in C++
+
+<Code file="AnimNotify_Footstep.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Animation/AnimNotifies/AnimNotify.h"
+#include "AnimNotify_Footstep.generated.h"
+
+class USoundBase;
+
+// Place on each heel strike in walk and run animations. Traces the floor under the foot,
+// plays the footstep sound with the surface as a parameter.
+UCLASS(meta = (DisplayName = "Footstep"))
+class MYGAME_API UAnimNotify_Footstep : public UAnimNotify
+{
+    GENERATED_BODY()
+
+public:
+    virtual void Notify(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, const FAnimNotifyEventReference& EventReference) override;
+
+protected:
+    UPROPERTY(EditAnywhere, Category = "Footstep") TObjectPtr<USoundBase> Sound;
+    UPROPERTY(EditAnywhere, Category = "Footstep") FName FootBone = "foot_l";
+    UPROPERTY(EditAnywhere, Category = "Footstep") float VolumeMultiplier = 1.f;
+};
+```
+</Code>
+
+<Code file="AnimNotify_Footstep.cpp" on="Source/MyGame/Private">
+```cpp
+#include "AnimNotify_Footstep.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/AudioComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
+#include "Engine/World.h"
+
+void UAnimNotify_Footstep::Notify(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, const FAnimNotifyEventReference& EventReference)
+{
+    Super::Notify(MeshComp, Animation, EventReference);
+    if (!MeshComp || !Sound)
+    {
+        return;
+    }
+    UWorld* World = MeshComp->GetWorld();
+    const FVector Foot = MeshComp->GetSocketLocation(FootBone);
+
+    int32 Surface = 0;   // SurfaceType_Default
+    FHitResult Hit;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(Footstep), false, MeshComp->GetOwner());
+    Params.bReturnPhysicalMaterial = true;   // otherwise PhysMaterial is empty
+    if (World && World->LineTraceSingleByChannel(Hit, Foot + FVector(0, 0, 20), Foot - FVector(0, 0, 50), ECC_Visibility, Params))
+    {
+        Surface = static_cast<int32>(UPhysicalMaterial::DetermineSurfaceType(Hit.PhysMaterial.Get()));
+    }
+
+    // In the animation editor's preview there's no game world worth tracing; the sound still plays.
+    UAudioComponent* Audio = UGameplayStatics::SpawnSoundAtLocation(MeshComp, Sound, Foot, FRotator::ZeroRotator, VolumeMultiplier);
+    if (Audio)
+    {
+        Audio->SetIntParameter("Surface", Surface);
+    }
+}
+```
+</Code>
+
+<Steps title="Surfaces">
+
+1. **Project Settings > Engine > Physics > Physical Surface**: name `SurfaceType1` Grass, `SurfaceType2` Stone, `SurfaceType3` Metal. The numbers are what `Surface` receives (1, 2, 3; 0 is default).
+2. Create **Physical Material** assets `PM_Grass`, `PM_Stone`, `PM_Metal` with those surface types. Assign them in each material's **Phys Material** slot (and in the landscape's layer infos for painted ground).
+3. In the walk and run animations, add **Footstep** notifies at each heel strike: **Foot Bone** `foot_l` or `foot_r`, **Sound** `MS_Footstep`.
+4. Walk from grass to stone: the steps change. This is the same trace the AI hearing from 6-3 could use to make metal floors louder.
+
+</Steps>
+
+## <span class="sec-tag">Step 4</span>Combat music in C++
+
+<Code file="CombatMusicComponent.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "CombatMusicComponent.generated.h"
+
+class UAudioComponent;
+class USoundBase;
+
+// On the player controller: plays the music and raises its Intensity while enemies are hunting the player.
+UCLASS(ClassGroup = (Audio), meta = (BlueprintSpawnableComponent))
+class MYGAME_API UCombatMusicComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UCombatMusicComponent();
+
+    // Enemies call these when they start and stop chasing (e.g. from their perception, lesson 6-3).
+    UFUNCTION(BlueprintCallable, Category = "Music") void AddThreat(AActor* Enemy);
+    UFUNCTION(BlueprintCallable, Category = "Music") void RemoveThreat(AActor* Enemy);
+
+    virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Music") TObjectPtr<USoundBase> Music;
+    // How long the fight music lingers after the last enemy gives up.
+    UPROPERTY(EditDefaultsOnly, Category = "Music") float CalmDelay = 4.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Music") float RiseSpeed = 2.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Music") float FallSpeed = 0.3f;
+
+private:
+    UPROPERTY() TObjectPtr<UAudioComponent> Player;
+    TSet<TWeakObjectPtr<AActor>> Threats;
+    float Intensity = 0.f;
+    float CalmTimer = 0.f;
+};
+```
+</Code>
+
+<Code file="CombatMusicComponent.cpp" on="Source/MyGame/Private">
+```cpp
+#include "CombatMusicComponent.h"
+#include "Components/AudioComponent.h"
+#include "Kismet/GameplayStatics.h"
+
+UCombatMusicComponent::UCombatMusicComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.TickInterval = 0.1f;
+}
+
+void UCombatMusicComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    if (Music)
+    {
+        // 2D, persistent across this level; it plays until the level changes.
+        Player = UGameplayStatics::SpawnSound2D(this, Music, 1.f, 1.f, 0.f, nullptr, false, false);
+    }
+}
+
+void UCombatMusicComponent::AddThreat(AActor* Enemy)
+{
+    if (Enemy)
+    {
+        Threats.Add(Enemy);
+    }
+}
+
+void UCombatMusicComponent::RemoveThreat(AActor* Enemy)
+{
+    Threats.Remove(Enemy);
+}
+
+void UCombatMusicComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    if (!Player)
+    {
+        return;
+    }
+    // Dead or destroyed enemies no longer count.
+    TArray<TWeakObjectPtr<AActor>> Gone;
+    for (const TWeakObjectPtr<AActor>& Threat : Threats)
+    {
+        if (!Threat.IsValid())
+        {
+            Gone.Add(Threat);
+        }
+    }
+    for (const TWeakObjectPtr<AActor>& Threat : Gone)
+    {
+        Threats.Remove(Threat);
+    }
+
+    if (Threats.Num() > 0)
+    {
+        CalmTimer = CalmDelay;
+        Intensity = FMath::FInterpConstantTo(Intensity, 1.f, DeltaTime, RiseSpeed);
+    }
+    else if ((CalmTimer -= DeltaTime) <= 0.f)
+    {
+        Intensity = FMath::FInterpConstantTo(Intensity, 0.f, DeltaTime, FallSpeed);
+    }
+    Player->SetFloatParameter("Intensity", Intensity);
+}
+```
+</Code>
+
+Add `"AudioMixer"` and `"MetasoundEngine"` to `Build.cs` if you use MetaSound C++ types directly; for `SetFloatParameter` on an audio component, the engine module is enough.
+
+<BP name="BP_GuardPerceptionController" graph="Event Graph" rows={[
+  ['ev:On Target Perception Updated|Sight sensed', 'fn:Get Player Controller', 'fn:Get Component|Combat Music', 'fn:Add Threat|Self pawn'],
+  ['ev:On Target Perception Updated|Sight lost (after search)', 'fn:Remove Threat|Self pawn'],
+]} note="The guards from Sheet 6 report when they start and stop hunting. The music rises fast and falls slowly, with a delay, so it doesn't flicker." />
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| All surfaces sound the same | Physical material not returned by the trace | `bReturnPhysicalMaterial = true`; assign phys materials |
+| Footsteps play twice | Notify on both a montage and the base animation, or on a blend space's two clips | Put notifies on clips used once; use **Notify Trigger Settings** on blend spaces |
+| Sounds don't fade with distance | No attenuation | Assign an attenuation asset |
+| Music layers drift apart | Different lengths or tempos | Same length and tempo; one MetaSound for both |
+| Volume sliders don't affect a sound | Sound has no class | Set the class on every source |
+| Too many gunshot sounds at once | No concurrency limit | **Sound Concurrency**: max count, stop oldest |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does a Sound Attenuation asset control?', o:['Volume sliders','How a sound fades with distance, pans in 3D and gets occluded','Music tempo','Pitch randomisation'], a:1, w:'Attenuation is the 3D behaviour.'},
+  {q:'Why does the footstep trace set bReturnPhysicalMaterial?', o:['To trace further','Otherwise the hit result has no physical material','To ignore the owner','For speed'], a:1, w:'Physical material isn\'t returned by default.'},
+  {q:'How does MS_CombatMusic go from calm to combat?', o:['It swaps to another file','An Intensity input fades the drums layer in over the same loop','It restarts','By the sound class'], a:1, w:'Layers in sync, mixed by a parameter.'},
+  {q:'Why rise fast and fall slowly, with a delay?', o:['Required by MetaSounds','So music reacts instantly to danger but doesn\'t flicker when enemies briefly lose sight','To save CPU','It doesn\'t matter'], a:1, w:'Hysteresis keeps music from pumping.'},
+  {q:'What limits 20 identical explosions from all playing?', o:['Attenuation','Sound Concurrency','Sound Mix','Occlusion'], a:1, w:'Concurrency caps simultaneous instances.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Indoor reverb
+
+Sounds inside a stone hall should echo.
+
+<details>
+<summary>Show a solution</summary>
+
+Place an **Audio Volume** covering the hall and set its **Reverb Effect** (a reverb preset asset, "Hall" or "Stone Room") with volume 0.5 and a fade time. Sounds played inside get the reverb; the player's listener position decides. For outdoors-to-indoors transitions also apply **Interior Settings** on the volume (exterior sounds muffled from inside). With **Audio Gameplay Volumes** (newer plugin) you can drive submix effects the same way.
+</details>
+
+### 2. Low health heartbeat
+
+Below 25% health, play a heartbeat and muffle everything else.
+
+<details>
+<summary>Show a solution</summary>
+
+In the HUD or a player component, bind the health component's `OnHealthChanged`. Below 25%, play a looping heartbeat (2D) and push a **Sound Mix** `SM_LowHealth` that lowers Effects and applies a low-pass (Sound Class **EQ** or a submix filter); pop it when health recovers. The same mix approach works for "ears ringing" after an explosion: push, then pop after 3 s.
+</details>
+
+### 3. Footstep loudness and AI
+
+Make sprinting on metal much louder to AI than walking on grass.
+
+<details>
+<summary>Show a solution</summary>
+
+In the footstep notify, after finding the surface, look up a loudness multiplier per surface (grass 0.5, stone 1, metal 1.5) from a small table, multiply by speed (sprint 1, walk 0.4, crouch 0), and call `UAISense_Hearing::ReportNoiseEvent` (lesson 6-3) with that loudness, replacing the timer-based footstep noise component. Now the sound the player hears and the noise guards hear come from the same step.
+</details>
