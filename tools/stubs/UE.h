@@ -846,7 +846,7 @@ class APlayerStart : public AActor { public: FName PlayerStartTag; };
 class AWorldSettings : public AInfo { public: float TimeDilation = 1; };
 class ALevelScriptActor : public AActor {};
 class UGameInstance : public UObject { public: virtual void Init(); virtual void Shutdown(); virtual void OnStart(); template <typename T> T* GetSubsystem() const; virtual UWorld* GetWorld() const override; APlayerController* GetFirstLocalPlayerController(const UWorld* W = nullptr) const; class ULocalPlayer* GetFirstGamePlayer() const; TArray<ULocalPlayer*> GetLocalPlayers() const; };
-class ULocalPlayer : public UObject { public: template <typename T> T* GetSubsystem() const; APlayerController* GetPlayerController(const UWorld* W) const; APlayerController* PlayerController = nullptr; };
+class ULocalPlayer : public UObject { public: template <typename T> T* GetSubsystem() const; template <typename T> static T* GetSubsystem(const ULocalPlayer* LP); APlayerController* GetPlayerController(const UWorld* W) const; APlayerController* PlayerController = nullptr; };
 class UPlayer : public UObject {};
 class UNetConnection : public UPlayer { public: FString LowLevelGetRemoteAddress(bool bAppendPort = false); };
 

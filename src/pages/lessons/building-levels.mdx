@@ -1,0 +1,208 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Building a level: modeling tools, assets and Fab"
+sheet: a
+module: a4
+meta: about 2 hours · after lesson 1-3 · 5-question quiz · 3 exercises
+lede: "Levels are built in passes: grey boxes first, then modular pieces, then dressing. You'll block out a courtyard with Modeling Mode and the Cube Grid, import your own meshes with the right scale and collision, bring in free assets from Fab, set up simple and complex collision, and turn repeated groups into level instances. The result is a dressed courtyard you can walk around in."
+video: A_Y1CYMbHAg
+videoNote: "Matt Aspland shows Modeling Mode's tools for blocking out a level quickly. Watch it before Step 1, which uses the same tools on a courtyard."
+more:
+  - jYdSDwkWMj8
+next:
+  href: lessons/collision-physics/
+  label: "Next: collision and physics"
+---
+import Fig from '../../components/Fig.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Grey first, pretty last
+
+<Fig name="a4-passes" wide caption="Three passes over one layout. The <b>blockout</b> answers &quot;is it fun and the right size?&quot; cheaply. The <b>kit</b> pass swaps boxes for modular pieces on the same grid. <b>Dressing</b> adds the detail. Moving a wall is easy in the first pass and expensive in the last." />
+
+Beginners often start by placing detailed rocks and trees, then discover the space is too small to fight in, or the jump is impossible, and throw it all away. Professionals **block out** first: plain shapes at the right size, played over and over until the layout works. Only then do art pieces go on.
+
+Two numbers to decide now and keep forever:
+
+- **The grid.** 50 cm or 100 cm. Everything snaps to it.
+- **The kit size.** Wall pieces 400 cm wide and 300 cm tall, floors 400 × 400, for example. Every modular asset you make or buy should fit these, or be scaled to fit.
+
+The template's character is about 190 cm tall with an 84 cm wide capsule. How high it jumps depends on its **Jump Z Velocity** setting, so test jumps by playing rather than guessing. Doorways of 120 × 240 cm, corridors at least 200 cm wide and steps no taller than 45 cm (the character's maximum step height) keep movement smooth.
+
+## <span class="sec-tag">Step 1</span>Block out with Modeling Mode
+
+Make a new level `L_Courtyard` (File > New Level > Basic) and save it in `MyGame/Maps`.
+
+<Steps title="Block out a courtyard">
+
+1. Switch the editor to **Modeling Mode**: the mode dropdown at the top left of the toolbar, or <kbd>Shift</kbd>+<kbd>5</kbd>.
+2. In the **Create** tab choose **Box**. Set width, depth and height in the tool settings, then click in the viewport to place it. Make the courtyard floor 3000 × 3000 × 20.
+3. Place four boxes as surrounding buildings, each 1000 wide and 800 tall, leaving gaps for two streets.
+4. Use **Cube Grid** (in the **Create** tab, or the **PolyModel** tab in some versions) for stairs and ledges: it extrudes and pushes faces in grid steps. Click a face, then drag or press <kbd>E</kbd>/<kbd>Q</kbd> to push and pull it one grid block at a time. Set the grid step to 50.
+5. Use **Boolean** (in the **PolyModel** or **MeshOps** tab) to cut a doorway: place a 120 × 50 × 240 box through a wall, select the wall then the box, choose **Boolean > Difference**, and accept.
+6. Every Modeling Mode shape is saved as a new Static Mesh asset, by default in a `_GENERATED` folder. In **Editor Preferences > Plugins > Modeling Mode**, set the asset location to `/Game/MyGame/Blockout` so they stay with your work.
+7. Press Play and run around. Can you reach every place you want? Is anywhere too cramped? Fix it now.
+
+</Steps>
+
+<Callout kind="tip" title="Colour-code the blockout">
+Grey everything except what players should notice: paths in a light colour, climbable ledges yellow, danger red. Drag a Starter Content material such as `M_Basic_Floor` onto a box, or make a few plain coloured materials (lesson 8-1 shows how). Playtesters read a colour-coded blockout far more easily.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Importing your own meshes
+
+Meshes from Blender, Maya or a downloaded pack arrive as **FBX** or **glTF** files.
+
+<Steps title="Import a mesh">
+
+1. Drag the `.fbx` or `.gltf`/`.glb` file into a Content Browser folder such as `MyGame/Meshes`, or press **Import**.
+2. The **import options** dialog appears. The important settings:
+   - **Import Uniform Scale**: Blender exports in metres by default; if your mesh arrives 100 times too small, set the export scale in Blender or use 100 here.
+   - **Generate Missing Collision**: on for simple props; off when the file has its own collision (see Step 4).
+   - **Build Nanite**: on for detailed static meshes (lesson 8-4 explains Nanite).
+   - **Import Materials** and **Import Textures**: on, so you get its look.
+3. Press **Import**. Double-click the new mesh to open it in the **Static Mesh editor** and check its size with the grid, its pivot (the point it rotates around) and its collision (**Show > Simple Collision**).
+
+</Steps>
+
+<Callout kind="warn" title="The pivot point">
+A mesh's pivot comes from where the origin was in the program that made it. A door whose pivot is in the middle swings around its centre instead of its hinge. Fix it in the source file, or use Modeling Mode's **XForm > Edit Pivot** tool on the mesh. For modular kit pieces, put the pivot at a corner on the floor so they snap together on the grid.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Free assets from Fab
+
+**Fab** is Epic's marketplace. Many assets are free, including the **Quixel Megascans** library of scanned rocks, plants and surfaces.
+
+<Steps title="Add assets from Fab">
+
+1. Open the Fab panel in the editor from the **Fab** entry in the toolbar's Add (+) menu. Sign in with your Epic account.
+2. Search, for example, `medieval props` or `cobblestone`. Filter by **Free** if you like, and check that the asset's license allows use in your game. Most Fab content uses the **Standard License**, which allows use in commercial games.
+3. Press **Add to Project**. Choose the quality: for Megascans, **Medium** or **High** is plenty for most games; Nanite-ready versions save memory on detailed meshes.
+4. Fab assets land in a `Fab` folder. Drag them into the courtyard.
+
+</Steps>
+
+Assets bought or downloaded from Fab through the browser instead come as zips or project files. For those, use **Add to Project** in the Epic Games Launcher's **Library > Vault**, which copies the content into a project you choose.
+
+## <span class="sec-tag">Step 4</span>Collision on meshes
+
+Every mesh has two kinds of collision:
+
+| Kind | Is | Used by |
+|---|---|---|
+| **Simple** | A few boxes, spheres, capsules and convex shapes you see as green outlines in the Static Mesh editor | Physics, character movement, most traces: fast |
+| **Complex** | The mesh's actual triangles | Precise traces (bullets, decals) when asked for |
+
+The mesh's **Collision Complexity** setting (Static Mesh editor, Details) picks which one is used for what. **Project Default** uses simple for movement and physics. **Use Complex Collision As Simple** makes the character collide with every triangle: accurate, but slow and fragile (physics objects can't use it). Use it only for odd shapes on static objects, such as a rocky arch.
+
+<Steps title="Give a prop good collision">
+
+1. Open a mesh with no collision, or remove its collision with **Collision > Remove Collision**.
+2. For a crate: **Collision > Add Box Simplified Collision**. One box.
+3. For a barrel: **Add 10DOP-Z Simplified Collision** or a capsule.
+4. For an awkward shape like a statue: **Collision > Auto Convex Collision**, set **Hull Count** to about 8 and press **Apply**. More hulls fit better but cost more.
+5. Check in the viewport with **Show > Collision** while playing: green lines show what the character actually bumps into.
+
+</Steps>
+
+## <span class="sec-tag">Step 5</span>Snapping like a level designer
+
+| To | Do |
+|---|---|
+| Snap a vertex of one mesh to a vertex of another | Hold <kbd>V</kbd> while dragging with the move gizmo |
+| Drop onto whatever is below | <kbd>End</kbd> |
+| Align rotation to the surface you drop onto | Settings (top right of viewport) > **Surface Snapping**, then drag from the Content Drawer onto a slope |
+| Move several actors as one | Select them and press <kbd>Ctrl</kbd>+<kbd>G</kbd> to group; <kbd>Shift</kbd>+<kbd>G</kbd> ungroups |
+| Hide what's in the way | <kbd>H</kbd> hides selected, <kbd>Ctrl</kbd>+<kbd>H</kbd> shows all again |
+
+## <span class="sec-tag">Step 6</span>Level instances: build once, place many
+
+A market stall made of twelve props needs placing six times. Copy-pasting 72 actors works, but changing the stall later means editing six copies. **Level Instances** fix that.
+
+<Steps title="Make a reusable stall">
+
+1. Build one stall from props: table, awning, crates, baskets.
+2. Select all of its actors, right-click > **Level > Create Level Instance**. Choose **Level Instance**, a name such as `LI_MarketStall`, and save it in `MyGame/Maps/Instances`.
+3. The props are now one actor in the Outliner. Place it five more times by dragging `LI_MarketStall` from the Content Drawer.
+4. To edit, select one and press **Edit** in its Details panel. Change something, then **Commit**. Every copy updates.
+
+</Steps>
+
+When the group never needs per-copy changes and only contains static meshes, choose **Packed Level Actor** instead: Unreal merges the meshes into instanced meshes, which is much cheaper to draw. You'll come back to this in lesson 10-2, where draw calls start to matter.
+
+## <span class="sec-tag">Build it</span>Dress the courtyard
+
+<Steps title="From grey to finished">
+
+1. Replace the grey building boxes with a modular wall kit (Fab has free ones; filter by **Modular** and **Free**). Snap pieces on the same grid you used for the blockout.
+2. Swap the grey floor for a cobblestone material on a plane, or Megascans cobble meshes.
+3. Place three or more `LI_MarketStall` instances.
+4. Add the street lamps from lesson 1-3 along the streets.
+5. Check collision: play, walk into every wall, stall and lamp. Fix anything you walk through or get stuck on.
+6. Save and commit.
+
+</Steps>
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Imported mesh is tiny or huge | Unit mismatch with the modeling program | Set the export scale, or **Import Uniform Scale** 100 or 0.01 |
+| Character gets stuck on a flat floor | Complex collision used as simple, or gaps between floor pieces | Use simple box collision; check for tiny gaps with vertex snapping |
+| Fab asset looks black | Its materials need a feature your project lacks, or textures are still loading | Wait for shader compiling; check the asset's description for requirements |
+| Modeling Mode assets clutter `_GENERATED` | Default save location | Change it in Editor Preferences as in Step 1 |
+| Editing one stall changed all of them | That's what a level instance does | To make one different, **Break** that instance (right-click > Level > Break) |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why block out with plain shapes before adding art?', o:['Plain shapes look better','Layout and scale can be tested and changed cheaply before expensive art depends on them','Unreal requires it','Art assets cannot be moved'], a:1, w:'Changing the layout after dressing means redoing the dressing. Grey boxes are free to move.'},
+  {q:'A character walks smoothly over most of the level but snags on one detailed statue. What is the likely fix?', o:['Turn off collision completely','Give the statue simple collision, for example Auto Convex with a few hulls','Scale the character down','Use Complex Collision As Simple everywhere'], a:1, w:'Simple collision is smooth and fast; complex collision follows every triangle and snags.'},
+  {q:'Your Blender mesh imports 100 times too small. Why?', o:['Blender exports metres; Unreal works in centimetres','The mesh has no pivot','Nanite was on','The material is missing'], a:0, w:'Fix the export scale in Blender or the import scale in Unreal.'},
+  {q:'What does editing and committing one level instance do?', o:['Changes only that one','Changes every placed copy of that level instance','Deletes the others','Bakes lighting'], a:1, w:'Level instances share one source level, so they all update together.'},
+  {q:'Which key snaps a vertex of the dragged mesh to a vertex of another?', o:['End','V','G','F'], a:1, w:'Hold V while dragging. End drops to the surface below; F frames the selection.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A staircase to the roofs
+
+Make a staircase to one building's roof that the character can actually climb.
+
+<details>
+<summary>Show a solution</summary>
+
+The character's **Max Step Height** is 45 cm by default, and slopes steeper than about 44° are not walkable. So steps must be under 45 cm; 20 to 30 cm feels natural.
+
+With Cube Grid at a 25 cm step, extrude a block, then push each step up one grid unit and out one unit (25 cm rise, 25 to 30 cm run). For an 800 cm roof that's 32 steps, so add a landing halfway.
+
+Real stairs often get an invisible ramp as their collision, so the character glides up instead of bumping. Give the stair mesh a single sloping box for simple collision (rotate it in the Static Mesh editor's collision tools). Players won't notice, and cameras stop jittering.
+</details>
+
+### 2. Kit pieces with correct pivots
+
+Make three modular pieces in Modeling Mode, a 400 × 20 × 300 wall, a 400 × 400 × 20 floor and a corner pillar, with pivots at a bottom corner, so they snap together on a 50 cm grid.
+
+<details>
+<summary>Show a solution</summary>
+
+Create each with the **Box** tool, then select it and use **XForm > Edit Pivot**: press the corner button (bottom, min X, min Y) and **Accept**. The pivot moves to that corner and the mesh asset is updated.
+
+Place two walls end to end with grid snap 50 on: they meet exactly, with no gaps or overlaps. Kits like this are how large levels get built quickly; lesson 10-2 also shows why reusing the same few meshes is fast to draw.
+</details>
+
+### 3. Find the bad collision
+
+Turn on **Show > Collision** and play through your courtyard. Make a list of three places where the green collision differs from what you see, and fix each.
+
+<details>
+<summary>Show a solution</summary>
+
+Common finds:
+
+- **Invisible walls**: a mesh's simple collision box is bigger than the mesh (a tree whose box covers its whole crown). Edit its collision to a capsule around the trunk.
+- **Walking through things**: a prop with no collision at all. Add simplified collision in its Static Mesh editor.
+- **Snagging on small edges**: kerbs and floor seams with box collision a few centimetres off. Raise the floor's collision slightly, or merge seams.
+
+Fix the asset, not each placed actor, so every copy benefits. If only one placement needs it, set that actor's **Collision Presets** to **NoCollision** and add a separate **Blocking Volume** (+ > Volumes) shaped how you want.
+</details>

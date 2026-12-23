@@ -1,0 +1,267 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Actors, components and transforms"
+sheet: a
+module: a3
+meta: about 90 minutes · after lesson 1-2 · 2 C++ files (preview) · 5-question quiz · 3 exercises
+lede: "Everything in a level is an actor, and every actor is built from components. You'll learn the root component and the component tree, location, rotation and scale in local and world space, mobility, attaching and sockets, then build a street lamp as a Blueprint class that you can place a hundred times, with a light that brightens when the player walks past. A first look at the same lamp in C++ shows where Sheet 3 is heading."
+video: vwHO8wgtjjE
+videoNote: "A short beginner walk-through of making actors in Blueprints: adding components, arranging them, and placing the result in a level. This lesson does the same with a street lamp and then explains what's going on underneath."
+more:
+  - Pzi6XXUcxUk
+next:
+  href: lessons/building-levels/
+  label: "Next: building a level"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Actors are bundles of components
+
+<Fig name="a3-components" wide caption="<b>Left:</b> a street lamp actor. Its <b>root component</b> holds the actor's position; every other scene component hangs off it with a <i>relative</i> transform, so moving the root moves them all. Components with no position, like a script that flickers the light, sit outside the tree. <b>Right:</b> rotating the actor rotates its local axes, and the children's relative offsets follow." />
+
+An **actor** on its own does almost nothing. It's a container with a name, a place in the level and the ability to run logic. What it looks like and what it does come from its **components**:
+
+- **Scene components** have a transform (position, rotation, scale) and can have children. Static meshes, lights, cameras, collision shapes, audio and particle systems are all scene components.
+- **Actor components** have no transform. They add behaviour: health, inventory, a flicker effect, movement. You'll write many of these.
+- The **root component** is the top of the tree. The actor's own location is really its root component's location.
+
+Lesson 1-2's cube was an actor (`StaticMeshActor`) with one component, a `StaticMeshComponent` as its root. A character, as you'll see in Sheet 4, is an actor with a capsule as root, a skeletal mesh, a camera on a spring arm, and a movement component.
+
+<Callout kind="unity" title="Coming from Unity?">
+An Unreal actor is close to a Unity GameObject, and components play the same role. Two differences: in Unreal the transform belongs to the root *component*, not the actor, and scene components form their own hierarchy *inside* one actor. Child actors exist too, but most "this is part of that" structure in Unreal is components inside a single actor.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Transforms: location, rotation, scale
+
+Every scene component has a **relative** transform (to its parent) and a **world** transform (in the level). The Details panel shows relative values; the root's relative values are its world values because it has no parent.
+
+- **Location** is in centimetres.
+- **Rotation** is three angles in degrees: **Roll** around X, **Pitch** around Y, **Yaw** around Z. Turning left and right is yaw; looking up and down is pitch.
+- **Scale** multiplies size. Scaling a parent scales its children too, including their offsets.
+
+<Callout kind="tip" title="Local or world gizmo">
+The globe icon at the top right of the viewport switches the move and rotate gizmo between **world** axes and the selected actor's **local** axes. To slide a tilted plank along its own length, switch to local (<kbd>Ctrl</kbd>+<kbd>`</kbd> toggles it).
+</Callout>
+
+### Mobility
+
+Every scene component also has a **Mobility** setting in its Details panel:
+
+| Mobility | Means | Use for |
+|---|---|---|
+| **Static** | Never moves while the game runs | Walls, floors, buildings: lighting can be baked for them and they're cheapest |
+| **Stationary** | Doesn't move, but can change (lights only: colour, brightness) | Lights that flicker or switch |
+| **Movable** | Can move at runtime | Doors, pickups, characters, anything Blueprint or C++ moves |
+
+If you try to move a Static component in a Blueprint, nothing happens and the log warns you. Set things that move to **Movable**.
+
+## <span class="sec-tag">Step 2</span>Build the lamp as a Blueprint class
+
+Placing a lamp out of five loose actors works once. A **Blueprint class** packages the components into a reusable asset you can place any number of times, and change in one place.
+
+<Steps title="Create BP_StreetLamp">
+
+1. In the Content Drawer, open `MyGame/Blueprints`. Right-click > **Blueprint Class** > **Actor**. Name it `BP_StreetLamp` and double-click to open it.
+2. You're in the **Blueprint editor**. The **Components** panel at the top left shows `DefaultSceneRoot`. The **Viewport** tab shows the actor on its own.
+3. Press **+ Add** > **Static Mesh**. Name it `Base`. In its Details, set **Static Mesh** to `SM_Pillar_Frame` or any cylinder from Starter Content (`Shape_Cylinder` works). Scale it to `0.5, 0.5, 0.2`.
+4. With `Base` selected, add another Static Mesh, `Pole`, so it's created as a child of Base. Use `Shape_Cylinder`, scale `0.15, 0.15, 4`, relative location `Z 20`.
+5. Add `Head` under `Pole`: a `Shape_Sphere` scaled to about `0.5`, relative location at the top of the pole. Because Pole is scaled by 4 in Z, a child's offsets are scaled too; if that's awkward, attach Head to `Base` instead, or keep scaled meshes as leaves with no children. That's a common habit for exactly this reason.
+6. Under `Head`, add a **Point Light** named `Bulb`, just below the sphere. Set **Intensity** to 2000 and **Light Color** to a warm orange.
+7. Add a **Box Collision** named `Trigger` to the root, scaled to cover the pavement around the lamp, about `4 × 4 × 2` metres.
+8. **Compile** and **Save** (top left of the Blueprint editor).
+9. Drag `BP_StreetLamp` from the Content Drawer into your level four or five times along a path.
+
+</Steps>
+
+Now open the Blueprint, change the light colour, compile, and look at the level: every lamp changed. That's the asset/instance split from lesson 1-2 at work.
+
+## <span class="sec-tag">Step 3</span>Per-lamp settings
+
+Sometimes one lamp should be different. Blueprint **variables** marked **Instance Editable** show up in the Details panel of each placed lamp.
+
+<Steps title="Add an editable colour">
+
+1. In **My Blueprint** (bottom left), press **+** next to **Variables**. Name it `LampColour`, type **Linear Color**.
+2. Click the eye icon next to it so it's open (**Instance Editable**). Set its default to warm orange.
+3. Open the **Construction Script** tab. The Construction Script runs in the editor whenever the actor is placed, moved or edited, and again when the game spawns it.
+4. Drag the `Bulb` component from the Components panel into the graph, drag off it and search for **Set Light Color**. Plug `LampColour` into **New Light Color**, and wire it as shown below.
+
+</Steps>
+
+<BP name="BP_StreetLamp" graph="Construction Script" rows={[
+  ['ev:Construction Script', 'fn:Set Light Color|Target: Bulb|New Light Color: LampColour'],
+]} note="The Construction Script runs when the actor is placed or edited, so each lamp shows its own colour in the editor before you press Play." />
+
+Select one lamp in the level and change its `LampColour` in the Details panel. Only that lamp changes.
+
+## <span class="sec-tag">Step 4</span>React to the player
+
+Components can raise events. The `Trigger` box fires **On Component Begin Overlap** when something enters it.
+
+<BP name="BP_StreetLamp" graph="Event Graph" rows={[
+  ['ev:On Component Begin Overlap (Trigger)|Other Actor', 'flow:Branch|Condition: Other Actor == Get Player Pawn', 'fn:Set Intensity|Target: Bulb|New Intensity: 8000'],
+  ['ev:On Component End Overlap (Trigger)|Other Actor', 'flow:Branch|Condition: Other Actor == Get Player Pawn', 'fn:Set Intensity|Target: Bulb|New Intensity: 2000'],
+]} note="Select Trigger in the Components panel, then press the green <b>+</b> next to On Component Begin Overlap in its Details to add the event. Get Player Pawn (index 0) is the player's character." />
+
+Set `Bulb`'s **Mobility** to **Movable** (or Stationary), compile and play. Each lamp brightens as you walk under it and dims as you leave.
+
+## <span class="sec-tag">Step 5</span>Attaching and sockets
+
+Components attach inside one actor. Whole actors can also attach to each other, and to **sockets**: named points on a mesh, such as the hand bone of a character where a weapon goes.
+
+<Steps title="Hang a sign from the lamp">
+
+1. Duplicate `Shape_Sphere` into `MyGame/Meshes` as `SM_LampHead` (so you never edit Starter Content), and use it for `Head`. Double-click `SM_LampHead` to open the **Static Mesh editor**, choose **Window > Socket Manager**, press **Create Socket** and name it `SignHook`. Move the socket to where a sign should hang, then save.
+2. Back in `BP_StreetLamp`, add a Static Mesh `Sign` (a thin cube). In its Details, under **Sockets**, set **Parent Socket** to `SignHook`.
+3. The sign snaps to the socket and follows it, even if the mesh is replaced by another with a socket of the same name.
+
+</Steps>
+
+In the level, you can also drag one actor onto another in the Outliner to attach it, which you saw in lesson 1-2. In Blueprints, **Attach Actor To Component** and **Attach Component To Component** do the same at runtime; that's how characters pick up weapons in Sheet 4.
+
+## <span class="sec-tag">A first look</span>The same lamp in C++
+
+You don't need C++ yet, and you won't write any until Sheet 3. But it helps to see that a Blueprint class and a C++ class describe the same thing. This is `BP_StreetLamp`'s structure written as a C++ actor:
+
+<Code file="StreetLamp.h" on="Source/MyGame (Sheet 3 shows how to add it)">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "StreetLamp.generated.h"
+
+class UStaticMeshComponent;
+class UPointLightComponent;
+class UBoxComponent;
+
+UCLASS()
+class MYGAME_API AStreetLamp : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    AStreetLamp();
+
+protected:
+    virtual void OnConstruction(const FTransform& Transform) override;
+
+    UPROPERTY(VisibleAnywhere) TObjectPtr<USceneComponent> Root;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> Pole;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UPointLightComponent> Bulb;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UBoxComponent> Trigger;
+
+    // Shows in the Details panel of every placed lamp, like the Instance Editable variable.
+    UPROPERTY(EditAnywhere, Category = "Lamp")
+    FLinearColor LampColour = FLinearColor(1.f, 0.55f, 0.2f);
+};
+```
+</Code>
+
+<Code file="StreetLamp.cpp" on="Source/MyGame">
+```cpp
+#include "StreetLamp.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Components/BoxComponent.h"
+
+AStreetLamp::AStreetLamp()
+{
+    // The component tree, built once when the class is created.
+    Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+    SetRootComponent(Root);
+
+    Pole = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Pole"));
+    Pole->SetupAttachment(Root);
+    Pole->SetRelativeLocation(FVector(0.f, 0.f, 20.f));
+
+    Bulb = CreateDefaultSubobject<UPointLightComponent>(TEXT("Bulb"));
+    Bulb->SetupAttachment(Root);
+    Bulb->SetRelativeLocation(FVector(0.f, 0.f, 380.f));
+    Bulb->SetIntensity(2000.f);
+
+    Trigger = CreateDefaultSubobject<UBoxComponent>(TEXT("Trigger"));
+    Trigger->SetupAttachment(Root);
+    Trigger->SetBoxExtent(FVector(200.f, 200.f, 100.f));
+}
+
+// C++'s version of the Construction Script.
+void AStreetLamp::OnConstruction(const FTransform& Transform)
+{
+    Super::OnConstruction(Transform);
+    Bulb->SetLightColor(LampColour);
+}
+```
+</Code>
+
+Every line has a Blueprint twin: `CreateDefaultSubobject` is **+ Add** in the Components panel, `SetupAttachment` is dragging one component under another, `UPROPERTY(EditAnywhere)` is the eye icon, and `OnConstruction` is the Construction Script. Lesson 3-3 builds actors like this from scratch; Stack & Heap's lesson on classes and objects explains the plain C++ behind constructors and members.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Light doesn't change brightness in play | Light's Mobility is Static | Set the light to Movable or Stationary |
+| Overlap never fires | The player's capsule or the box doesn't generate overlap events | Both need **Generate Overlap Events** on; lesson 1-5 covers collision |
+| Child mesh is stretched or offset | It's attached to a scaled parent | Keep scaled meshes as leaves, or attach to an unscaled component |
+| Change in the Blueprint doesn't show on a placed lamp | That lamp has its own override (yellow reset arrow in Details) | Click the reset arrow, or edit that instance directly |
+| Every lamp lit at once when one is touched | The event uses Get All Actors or a shared variable | Each lamp should only change its own `Bulb` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Where does an actor\'s location actually come from?', o:['A Location variable on the actor','Its root component\'s transform','The Outliner','The level\'s origin'], a:1, w:'An actor\'s transform is its root component\'s transform; everything else is relative to it.'},
+  {q:'Which kind of component has no transform?', o:['Static Mesh Component','Point Light Component','Actor Component, such as a health or inventory component','Box Collision'], a:2, w:'Actor components add behaviour without a position; scene components have transforms and can have children.'},
+  {q:'You want lighting baked for a wall that never moves. Which mobility?', o:['Movable','Stationary','Static','Any'], a:2, w:'Static components can have precomputed lighting and are the cheapest to draw.'},
+  {q:'When does the Construction Script run?', o:['Only once at BeginPlay','Every frame','When the actor is placed, moved or edited in the editor, and when it is spawned','Only in packaged builds'], a:2, w:'That\'s why per-instance settings show up in the editor straight away.'},
+  {q:'What is a socket?', o:['A network connection','A named attachment point on a mesh','A kind of collision shape','A folder in the Content Browser'], a:1, w:'Sockets let you attach components or actors at a named place, like a weapon at a hand.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A flickering lamp
+
+Make one lamp in five flicker, chosen in the Details panel.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a Boolean variable `Flickers`, Instance Editable. In the Event Graph:
+
+<BP name="BP_StreetLamp" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'flow:Branch|Condition: Flickers', 'fn:Set Timer by Event|Time: 0.1|Looping: ✓|Event: Flicker'],
+  ['ev:Custom Event: Flicker', 'fn:Set Intensity|Target: Bulb|New Intensity: Random Float in Range (500, 2500)'],
+]} />
+
+Set `Bulb`'s Mobility to Movable. Tick `Flickers` on the lamps you want. Using a timer instead of Tick means lamps that don't flicker cost nothing.
+</details>
+
+### 2. Lamps along a line
+
+Make a `BP_LampRow` actor with an Instance Editable integer `Count` and float `Spacing` whose Construction Script adds that many light components in a row.
+
+<details>
+<summary>Show a solution</summary>
+
+<BP name="BP_LampRow" graph="Construction Script" rows={[
+  ['ev:Construction Script', 'ma:For Loop|First Index: 0|Last Index: Count − 1', 'fn:Add Point Light Component|Relative Transform: Make Transform(Location = (Index × Spacing, 0, 380))'],
+]} />
+
+Components added in the Construction Script are rebuilt each time it runs, so changing `Count` in the Details panel immediately adds or removes lamps. This is how procedural fences, stairs and railings are made; Sheet 8's PCG lesson does it on a much bigger scale.
+</details>
+
+### 3. World or relative
+
+Without pressing Play, predict the world location of `Bulb` when `BP_StreetLamp` is placed at (1000, 0, 0) with Yaw 90°, if `Bulb`'s relative location is (50, 0, 380). Then check it.
+
+<details>
+<summary>Show a solution</summary>
+
+A yaw of 90° turns the local X axis to point along world Y. So the relative (50, 0, 380) becomes (0, 50, 380) in world space, added to the actor's location: **(1000, 50, 380)**.
+
+To check, select the lamp, click `Bulb` in the components list of the Details panel, and switch the Transform section from **Relative** to **World** using the little dropdown next to Location. Thinking in local versus world space is what makes the third-person camera and aiming code in Sheet 4 easy to follow.
+</details>

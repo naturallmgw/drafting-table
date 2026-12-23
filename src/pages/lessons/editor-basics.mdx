@@ -1,0 +1,218 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "The editor: viewport, Outliner, Details and Content Browser"
+sheet: a
+module: a2
+meta: about 75 minutes · after lesson 1-1 · 5-question quiz · 3 exercises
+lede: "You'll learn the four panels you'll use every minute in Unreal: fly around the viewport, place and transform actors with snapping, find anything in the Outliner, change it in the Details panel, and keep assets tidy in the Content Browser. Then you'll build a small furnished room, organised the way real projects are, and meet Play, Simulate and the console."
+video: zdknGisvC9M
+videoNote: "A recent tour of every part of the editor's interface, panel by panel. Watch it once to see where things are, then do the steps below with your own project open."
+more:
+  - 5VTtsEU6Dsw
+next:
+  href: lessons/actors-components/
+  label: "Next: actors, components and transforms"
+---
+import Fig from '../../components/Fig.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Four panels and a toolbar
+
+<Fig name="a2-editor" wide caption="The default layout of the level editor. The <b>viewport</b> shows the level; the <b>Outliner</b> lists every actor in it; the <b>Details</b> panel edits whatever is selected; the <b>Content Drawer</b> holds the assets on disk that you place into levels." />
+
+Two words you'll read constantly:
+
+- An **asset** is a file in the Content Browser: a mesh, a material, a sound, a Blueprint class, a level. Assets live on disk.
+- An **actor** is a thing placed in a level: a particular chair at a particular spot. Many actors can use the same asset. Drag the `SM_Chair` asset into the viewport five times and you have five chair actors sharing one mesh.
+
+Change an asset and every actor that uses it changes. Change an actor and only that one changes. Keep that difference in mind and most of the editor makes sense.
+
+## <span class="sec-tag">Step 1</span>Moving around the viewport
+
+Open your project from lesson 1-1 and the `L_Sandbox` level.
+
+| To do this | Press |
+|---|---|
+| Fly like a game camera | Hold **right mouse button**, then <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to move, <kbd>Q</kbd>/<kbd>E</kbd> down/up, mouse to look |
+| Change flying speed | While holding right mouse, **scroll the wheel**; or the camera speed box at the top right of the viewport |
+| Frame the selected actor | <kbd>F</kbd> |
+| Orbit around the selection | <kbd>Alt</kbd> + left drag |
+| Zoom towards the selection | <kbd>Alt</kbd> + right drag, or scroll |
+| Pan | Middle drag |
+| Switch to Top / Front / Side views | <kbd>Alt</kbd>+<kbd>J</kbd> / <kbd>Alt</kbd>+<kbd>H</kbd> / <kbd>Alt</kbd>+<kbd>K</kbd>; back to perspective <kbd>Alt</kbd>+<kbd>G</kbd> |
+| Game view (hide icons and gizmos) | <kbd>G</kbd> |
+| Maximise the viewport | <kbd>F11</kbd> |
+
+The flying controls are the ones to practise. Spend two minutes flying around the level, framing the floor with <kbd>F</kbd>, orbiting it with <kbd>Alt</kbd>, and flying back.
+
+<Callout kind="unreal" title="View modes">
+The **Lit** menu at the top left of the viewport changes what you see: **Unlit** shows plain colours, **Wireframe** shows the triangles, and **Lighting Only** shows just the light. **Show > Collision** draws each actor's collision shapes. You'll come back to these when something looks wrong and you need to know why.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Placing and transforming actors
+
+<Steps title="Place and move some shapes">
+
+1. Press the **+** (Add) button in the toolbar, then **Shapes > Cube**. A cube appears where you're looking.
+2. Press <kbd>W</kbd> for the **move** gizmo, <kbd>E</kbd> for **rotate**, <kbd>R</kbd> for **scale**. Press <kbd>Space</kbd> to cycle through them.
+3. Drag an arrow to move along one axis. Drag the square between two arrows to move in a plane. The colours follow the axes: **X red**, **Y green**, **Z blue (up)**.
+4. With the cube selected, hold <kbd>Alt</kbd> and drag an arrow: you get a copy. This is the fastest way to duplicate things. <kbd>Ctrl</kbd>+<kbd>D</kbd> also duplicates in place.
+5. Press <kbd>End</kbd> to drop the selected actor onto the floor below it.
+6. Look at the snapping buttons at the top right of the viewport: the grid icon with **10** snaps moves to 10 cm, the angle icon with **10°** snaps rotation, and the scale icon snaps scaling. Change the grid to **50** for walls.
+
+</Steps>
+
+Units matter in Unreal: **1 unit is 1 centimetre.** The default cube is 100 × 100 × 100, so it's a metre on each side. The template's character is about 180 cm tall. Keeping real-world sizes makes lighting, physics and animation behave.
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity's units are metres and Y is up. Unreal uses centimetres and **Z is up**, with X forward. A Unity position of (2, 1, 3) is roughly (300, 200, 100) in Unreal. Imported assets need the right scale or they arrive a hundred times too small or too big.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>The Details panel
+
+Click your cube. The **Details** panel shows everything about it, in sections:
+
+- **Transform**: location, rotation and scale. Type exact numbers here when you need them, such as a wall at exactly `X 500`. Click the little lock next to Scale to keep X, Y and Z in proportion. The yellow arrow that appears next to a changed value resets it to its default.
+- **Static Mesh**: which mesh asset this actor draws. Drop a different mesh here and the cube becomes a chair.
+- **Materials**: the material on each part of the mesh.
+- **Physics**, **Collision**, **Lighting**, **Rendering**: you'll meet these in later lessons.
+
+The search box at the top of the Details panel filters every setting by name. Type `shadow` and you see only the shadow settings. With hundreds of settings per actor, this search is how people actually use the Details panel.
+
+Select several actors (<kbd>Ctrl</kbd>+click) and the Details panel edits them all at once. Set their **Scale Z** to 3 together, for example.
+
+## <span class="sec-tag">Step 4</span>The Outliner
+
+The **Outliner** lists every actor in the level. Click a name to select it; double-click to frame it in the viewport.
+
+<Steps title="Organise the Outliner">
+
+1. Rename actors by selecting them and pressing <kbd>F2</kbd>. Give walls names like `Wall_North`, not `Cube7`.
+2. Right-click in the Outliner and choose **Create Folder**. Make `Geometry`, `Lighting`, `Props` and `Gameplay`. Drag actors into them.
+3. Drag one actor onto another to **attach** it (the child moves with the parent). Lesson 1-3 covers attaching properly.
+4. Click the eye icon to hide an actor in the editor while you work behind it. Hidden here doesn't mean hidden in the game.
+5. Use the search box at the top. `wall` shows every actor with "wall" in its name.
+
+</Steps>
+
+Outliner folders are only for you: they don't change the game. They do make a level with two thousand actors workable.
+
+## <span class="sec-tag">Step 5</span>The Content Browser
+
+Open the **Content Drawer** with <kbd>Ctrl</kbd>+<kbd>Space</kbd>. It closes again when you click elsewhere. To keep it open, press **Dock in Layout** at its top right; it becomes a normal panel (Window > Content Browser opens extra ones).
+
+<Steps title="Find, place and manage assets">
+
+1. In the folder tree on the left, open `StarterContent/Props`. Drag `SM_Chair` into the viewport.
+2. Type `table` in the search box. Search looks through every folder below the one you're in; select `Content` at the top to search everything.
+3. Use the **Filters** button to show only one type, for example **Static Mesh**.
+4. Right-click any asset and choose **Reference Viewer**: it shows what uses the asset and what it uses. Before deleting an asset, this tells you what would break.
+5. To change an asset without touching the original, right-click `SM_Chair` and choose **Duplicate** (<kbd>Ctrl</kbd>+<kbd>D</kbd> in the Content Browser), name the copy, and drag it into your own `MyGame/Meshes` folder with **Move Here**.
+6. Select an actor in the level and press <kbd>Ctrl</kbd>+<kbd>B</kbd>: the Content Browser jumps to the asset it uses.
+
+</Steps>
+
+<Callout kind="warn" title="Move and rename inside Unreal, never in Windows Explorer">
+Assets refer to each other by path. If you move or rename `.uasset` files in Explorer, every reference to them breaks. Always move and rename in the Content Browser: Unreal updates the references and leaves redirectors behind (lesson 1-1 showed how to clean those up).
+</Callout>
+
+## <span class="sec-tag">Step 6</span>Play, Simulate and the console
+
+The **Play** button has a menu (the three dots next to it):
+
+- **Selected Viewport** plays inside the editor viewport. Fast to start.
+- **New Editor Window (PIE)** opens a separate window at the size you set in lesson 1-1, closer to the real game.
+- **Simulate** (<kbd>Alt</kbd>+<kbd>S</kbd>) runs the game's logic and physics without spawning your player. You can still fly around and click actors to inspect them while things move. It's perfect for watching a physics pile collapse or an AI patrol.
+- **Number of Players** (under Multiplayer Options) lets you play with two or more players, which Sheet 9 uses.
+
+While playing, press <kbd>Shift</kbd>+<kbd>F1</kbd> to get the mouse back without stopping, and <kbd>F8</kbd> to **eject** from the player and fly freely, then <kbd>F8</kbd> again to return.
+
+<Callout kind="warn" title="Changes made while playing are thrown away">
+Anything you change in a level while the game is running disappears when you press Stop. If you've tuned something just right, right-click the actor and choose **Keep Simulation Changes** (or press <kbd>K</kbd>) before stopping.
+</Callout>
+
+The **console** is a command line built into the engine. Press the backtick key (<kbd>`</kbd>, under <kbd>Esc</kbd>) while playing, or use the **Cmd** box at the bottom of the editor. Try:
+
+| Command | What it does |
+|---|---|
+| `stat fps` | Shows frames per second |
+| `stat unit` | Shows how long each frame takes on the game thread, draw thread and GPU |
+| `slomo 0.3` | Slows time to 30 percent; `slomo 1` puts it back |
+| `show collision` | Draws collision shapes in game |
+| `r.ScreenPercentage 50` | Renders at half resolution, useful on a slow machine |
+
+Sheet 10 uses many more of these to find out what's slow.
+
+## <span class="sec-tag">Build it</span>A furnished room
+
+Now put it all together. Build a 6 × 8 metre room in `L_Sandbox`:
+
+<Steps title="Build the room">
+
+1. Set the grid snap to **50**. Place a **Cube**, scale it to `X 6, Y 0.2, Z 3` (6 m long, 20 cm thick, 3 m high) and name it `Wall_North`.
+2. <kbd>Alt</kbd>-drag copies for the other three walls, rotating two of them by 90° with <kbd>E</kbd> (rotation snap 90°: set the angle snap to **90** first). Leave a 1 m gap in one wall for a door.
+3. Make a floor from a cube scaled to `X 6, Y 8, Z 0.1`.
+4. From `StarterContent/Props`, add chairs, a table, a lamp and a shelf. Use <kbd>End</kbd> to drop each onto the floor.
+5. Add a **Point Light** (+ > Lights) above the table.
+6. Organise the Outliner into `Geometry`, `Props` and `Lighting` folders, with every actor renamed.
+7. Press Play and walk into your room through the gap.
+8. Save (<kbd>Ctrl</kbd>+<kbd>S</kbd>), close the editor and commit: `git commit -am "Furnished room in L_Sandbox"`.
+
+</Steps>
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| You can walk through a wall | It's a shape whose collision was changed, or a mesh with no collision | Lesson 1-5; for now use the basic Cube from + > Shapes |
+| The room is black when you play | No light reaches inside | Add a Point Light, or raise the walls' gap; Sheet 8 covers lighting |
+| Moves jump in big steps | Grid snap set high | Change the snap value at the top right of the viewport |
+| The Content Drawer keeps closing | That's what the drawer does | Press **Dock in Layout** |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What is the difference between an asset and an actor?', o:['There is none','An asset is a file in the Content Browser; an actor is an instance placed in a level, often using an asset','Actors are only characters','Assets only exist while playing'], a:1, w:'Five chair actors can all use one SM_Chair asset. Changing the asset changes all five.'},
+  {q:'How long is one Unreal unit?', o:['One metre','One centimetre','One inch','It depends on the project'], a:1, w:'Unreal works in centimetres, with Z up. A default cube is 100 units, one metre, on each side.'},
+  {q:'You tuned a light while playing and want to keep the change. What do you do?', o:['Nothing, changes while playing are saved','Press Stop quickly','Right-click the actor and choose Keep Simulation Changes before stopping','Save the level while playing'], a:2, w:'Play-time changes are discarded on Stop unless you keep them with K or the right-click menu.'},
+  {q:'Why move assets in the Content Browser rather than in Windows Explorer?', o:['Explorer is slower','The Content Browser updates references to the asset; Explorer breaks them','Explorer cannot see .uasset files','It does not matter'], a:1, w:'Assets reference each other by path, and only Unreal knows to fix those paths when something moves.'},
+  {q:'What does Simulate do differently from Play?', o:['It runs the game logic and physics without spawning and possessing your player, so you can fly around and inspect','It plays a recorded video','It only runs Blueprints, not physics','It packages the game'], a:0, w:'Simulate is ideal for watching things happen in the level while keeping the editor camera.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Measure the room
+
+Use the editor's measuring tool to check your room really is 6 × 8 metres inside.
+
+<details>
+<summary>Show a solution</summary>
+
+Switch to the **Top** view (<kbd>Alt</kbd>+<kbd>J</kbd>) and drag with the **middle mouse button**: Unreal draws a ruler and shows the distance in units. Measure from the inside face of one wall to the inside face of the opposite one.
+
+If it's 580 instead of 600, the walls' thickness is eating into the room. Either move the walls outwards by half their thickness (10 cm each), or accept outside measurements. Real-world architects measure inside, and players notice when a doorway is 85 cm instead of 100.
+</details>
+
+### 2. A custom layout
+
+Arrange the editor so the Content Browser is docked on the left, the Output Log is open at the bottom, and the Outliner and Details panels stay on the right. Save the layout so you can get it back.
+
+<details>
+<summary>Show a solution</summary>
+
+Drag panels by their tabs; blue overlays show where they'll dock. Open the Output Log from **Window > Output Log** and dock it at the bottom.
+
+Then **Window > Save Layout > Save Layout As...** and give it a name. **Window > Load Layout** brings it back on any project, and **Default Editor Layout** resets everything if a panel goes missing.
+</details>
+
+### 3. Bookmarks
+
+Set up camera bookmarks so you can jump between the room's door, the table and an overhead view with one key each.
+
+<details>
+<summary>Show a solution</summary>
+
+Fly the camera to a view, then press <kbd>Ctrl</kbd>+<kbd>1</kbd> to save it as bookmark 1. Do the same for <kbd>Ctrl</kbd>+<kbd>2</kbd> and <kbd>Ctrl</kbd>+<kbd>3</kbd>. Pressing <kbd>1</kbd>, <kbd>2</kbd> or <kbd>3</kbd> in the viewport jumps back.
+
+Bookmarks are saved with the level, so they're there the next time you open it. They're a big time-saver in large levels where flying across takes a while.
+</details>

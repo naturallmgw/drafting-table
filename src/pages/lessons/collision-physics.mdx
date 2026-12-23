@@ -1,0 +1,207 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Collision, overlaps and physics"
+sheet: a
+module: a5
+meta: about 90 minutes · after lesson 1-4 · 5-question quiz · 3 exercises
+lede: "You'll learn how Unreal decides whether two things block, overlap or pass through each other: object types, trace channels, responses and presets. Then you'll switch on physics, tune mass and damping, make bouncy and slippery physical materials, and build a bowling lane where the ball knocks pins over and a trigger counts how many fell. A quick look at Chaos destruction ends the lesson."
+video: jzt48iHhaQw
+videoNote: "A beginner's run through collision settings and the two kinds of collision event, Hit and Overlap. The lesson below explains the response table behind them and puts both events to work."
+more:
+  - oP5g7sw1K5Q
+next:
+  href: lessons/enhanced-input/
+  label: "Next: Enhanced Input"
+---
+import Fig from '../../components/Fig.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Every collider asks two questions
+
+<Fig name="a5-responses" wide caption="Each collision preset gives a component an <b>object type</b> and a <b>response</b> (Block, Overlap or Ignore) to every channel. When two components meet, each looks up the other's object type, and the weaker of the two answers wins. The responses shown are typical of these presets; <b>Project Settings > Collision</b> shows your project's exact table." />
+
+Every primitive component (meshes, boxes, spheres, capsules) carries:
+
+- An **object type**: what it *is*. `WorldStatic` for walls, `WorldDynamic` for things that move, `Pawn` for characters, `PhysicsBody` for physics props, plus up to 18 of your own.
+- A **response** to each **channel**: what it *does* when something of that type touches it, or when a **trace** on that channel passes through. **Block** stops it, **Overlap** lets it through but reports it, **Ignore** does neither.
+- **Collision Enabled**: `No Collision`, `Query Only` (traces and overlaps, no physics), `Physics Only`, or `Query and Physics`.
+
+A **preset** such as `BlockAll`, `Pawn`, `OverlapAllDynamic` or `Trigger` fills all three in at once. Most of the time you pick a preset; when none fits, choose **Custom** and tick the boxes yourself.
+
+The rule in the figure is worth memorising: **Block beats nothing; it needs both sides to block.** If either side says Overlap, they overlap. If either says Ignore, nothing happens.
+
+## <span class="sec-tag">Step 1</span>Hit events and overlap events
+
+| Event | When | Needs |
+|---|---|---|
+| **Event Hit** / **On Component Hit** | Two things block each other | **Simulation Generates Hit Events** ticked for physics objects; characters moving into walls also report hits |
+| **On Component Begin Overlap** / **End Overlap** | Something starts or stops overlapping | **Generate Overlap Events** ticked on *both* components |
+
+Overlaps that never fire are the most common collision bug, and it's nearly always the second component missing **Generate Overlap Events**.
+
+## <span class="sec-tag">Step 2</span>Physics on
+
+<Steps title="A ball that rolls">
+
+1. Make a level `L_Bowling`. Add a floor 400 × 2000 cm (a long box).
+2. Add a **Sphere** (+ > Shapes) of scale 0.22, so about 22 cm across. Name it `Ball`.
+3. In its Details, under **Physics**, tick **Simulate Physics**. Its collision preset changes to `PhysicsActor` automatically.
+4. Set **Mass (kg)** override to 7 (a real bowling ball). Leave **Linear Damping** at 0.01 and **Angular Damping** at 0.
+5. Press **Simulate** (<kbd>Alt</kbd>+<kbd>S</kbd>). The ball drops onto the floor and settles.
+
+</Steps>
+
+Physics objects have **mass**, **damping** (slows movement over time, like air), and **friction** and **restitution** (bounciness) from their **physical material**. Physics runs on the Chaos physics engine at a fixed rate, separate from frames, so it behaves the same at 30 or 144 frames per second.
+
+<Callout kind="warn" title="Mobility and scale">
+Physics bodies must be **Movable**, which Simulate Physics sets for you. Avoid scaling physics meshes unevenly (say 1 × 1 × 5); collision shapes can't always scale that way and behave oddly. Make a mesh at the right size instead.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Physical materials
+
+<Steps title="A slick lane and a heavy ball">
+
+1. In `MyGame/Physics`, right-click > **Physics > Physical Material**. Name it `PM_Lane`. Set **Friction** to 0.05 (oiled wood).
+2. Make `PM_Ball` with **Friction** 0.4 and **Restitution** 0.1, and `PM_Pin` with **Friction** 0.5 and **Restitution** 0.6 (pins bounce off each other).
+3. Assign them: select the floor and set **Collision > Phys Material Override** to `PM_Lane`. Do the same for the ball and the pins below.
+
+</Steps>
+
+Physical materials also have a **Surface Type** (set up in **Project Settings > Physics > Physical Surface**: Wood, Metal, Grass...). Lesson 8-7 uses surface types to play different footstep sounds.
+
+## <span class="sec-tag">Step 4</span>Pins as a Blueprint
+
+Make `BP_Pin`: an Actor Blueprint with a **Static Mesh** root. Use `Shape_NarrowCapsule` from Starter Content scaled to about 12 × 12 × 38 cm, tick **Simulate Physics**, mass 1.5 kg, `PM_Pin`. Place ten in a triangle at the end of the lane, 30 cm apart.
+
+A pin should know whether it has fallen. Tilt is the simplest test: a standing pin's up vector points up.
+
+<BP name="BP_Pin" graph="Event Graph" rows={[
+  ['#function IsDown', 'pure:Get Actor Up Vector', 'pure:Dot Product|B: (0, 0, 1)', 'pure:< 0.7|returns: true when tilted more than about 45°'],
+]} note="Make <b>IsDown</b> a <b>Pure</b> function (tick Pure in its Details) returning a Boolean. A dot product of the pin's up vector with world up is 1 when standing, 0 lying on its side." />
+
+## <span class="sec-tag">Step 5</span>Throw the ball
+
+For now, throw the ball with a key press in the level's own Blueprint. (Lesson 1-6 sets up proper input.)
+
+<Steps title="Launch from the Level Blueprint">
+
+1. Select the ball in the level. Open **Blueprints > Open Level Blueprint** in the toolbar.
+2. Right-click in the graph and choose **Create a Reference to Ball** (it appears because the ball is selected).
+3. Build the graph below. **Add Impulse** gives an instant push; with **Vel Change** ticked, the number is a change in speed (cm/s) regardless of mass.
+
+</Steps>
+
+<BP name="L_Bowling" graph="Level Blueprint" rows={[
+  ['ev:Keyboard Event: Space', 'fn:Add Impulse|Target: Ball (StaticMeshComponent)|Impulse: (1200, Random Float in Range(−40, 40), 0)|Vel Change: ✓'],
+]} note="Keyboard events in the Level Blueprint are quick for testing. They're not how real input works: lesson 1-6 replaces this with Enhanced Input." />
+
+Press Play, then Space. The ball rolls down the lane and scatters the pins.
+
+## <span class="sec-tag">Step 6</span>Count the fallen pins
+
+Put a **Box Collision** behind and around the pins (a `Trigger Box` from + > Basic works too), make it into `BP_PinCounter`, and count pins that are down a few seconds after the ball arrives.
+
+<BP name="BP_PinCounter" graph="Event Graph" rows={[
+  ['ev:On Component Begin Overlap (Box)|Other Actor', 'flow:Branch|Condition: Other Actor has tag "Ball"', 'fn:Delay|Duration: 4.0', 'fn:Count Fallen Pins'],
+  ['#function Count Fallen Pins', 'fn:Get Overlapping Actors|Class Filter: BP_Pin', 'ma:For Each Loop', 'flow:Branch|Condition: Array Element → IsDown', 'fn:Increment Fallen'],
+  ['#then', 'fn:Print String|In String: Format Text "{0} pins down"'],
+]} note="Give the ball the actor tag <b>Ball</b> (Details > Actor > Tags). <b>Get Overlapping Actors</b> only lists actors whose components generate overlap events, so tick <b>Generate Overlap Events</b> on the pin mesh." />
+
+Note the box's collision preset is **Trigger**: it overlaps everything and blocks nothing, so the ball and pins pass through it. Delay is fine here because the counter only waits once per throw; lesson 2-4 explains when **Delay** surprises people and what to use instead.
+
+<Callout kind="tip" title="Watch it in Simulate">
+Run the scene with **Simulate**, select a pin while it's moving, and watch its Details panel update live. **Show > Collision** draws every collider, which is how you'd spot a pin whose box is bigger than its mesh.
+</Callout>
+
+## <span class="sec-tag">Step 7</span>Sleep, CCD and other physics settings
+
+| Setting | What it's for |
+|---|---|
+| **Sleep** | Bodies that stop moving go to sleep and cost almost nothing. `Put Rigid Body To Sleep` and `Wake Rigid Body` control it from Blueprints |
+| **CCD** (Continuous Collision Detection) | Stops fast small objects passing through thin walls between physics steps. Tick it on bullets or thrown balls if they tunnel |
+| **Lock Position / Rotation** (Constraints) | Keep a body moving only in a plane: handy for 2.5D games |
+| **Linear / Angular Damping** | Slows a body down. Raise it for things in water |
+| **Physics Constraints** | Join two bodies: hinges, chains, ropes. Lesson 5-6 uses them for ragdolls |
+
+## <span class="sec-tag">A glance</span>Chaos destruction
+
+Unreal can break meshes into pieces with **Geometry Collections**:
+
+<Steps title="A wall that shatters">
+
+1. Enable the **Fracture** editor mode: the mode dropdown, then **Fracture**.
+2. Select a wall mesh in the level, press **New** to make a Geometry Collection, then **Uniform** or **Voronoi** to fracture it into pieces.
+3. The new actor simulates physics. Its **Damage Threshold** decides how hard it must be hit to break. Hit it with the ball at speed, or apply a **Field System** (+ > Fields) for an explosion.
+
+</Steps>
+
+Destruction is expensive. Use it for set pieces, not every wall.
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Overlap event never fires | One side doesn't generate overlap events | Tick **Generate Overlap Events** on both components |
+| Fast ball goes through a wall | Tunnelling between physics steps | Tick **CCD** on the ball |
+| Physics object floats or jitters | Scaled unevenly, or collision overlaps the floor at start | Use a correctly sized mesh; lift it slightly at start |
+| Pins fall over by themselves | Spawned slightly into the floor, or too tall and narrow | Start them 1 cm above the floor; widen the base collision a little |
+| Hit event doesn't fire for physics objects | **Simulation Generates Hit Events** off | Tick it under Collision |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'A trigger box overlaps Pawns; the player capsule blocks WorldDynamic. What happens when the player walks into the trigger?', o:['They block','They overlap','Nothing','It depends on frame rate'], a:1, w:'The weaker response wins: Block versus Overlap gives Overlap.'},
+  {q:'Your overlap event never fires even though the boxes clearly meet. What is the most likely cause?', o:['The level is not saved','One of the components does not have Generate Overlap Events ticked','Physics is off','The trigger is too big'], a:1, w:'Both components must generate overlap events.'},
+  {q:'What does ticking Vel Change on Add Impulse do?', o:['Makes the impulse ignore mass, so the value is a change in velocity','Doubles the impulse','Makes it continuous','Locks velocity'], a:0, w:'With Vel Change, a 1200 impulse gives 1200 cm/s whatever the mass.'},
+  {q:'A small fast projectile passes through thin walls. Which setting helps?', o:['Linear Damping','CCD (Continuous Collision Detection)','Generate Overlap Events','Lower mass'], a:1, w:'CCD sweeps between physics steps so fast objects cannot skip over thin colliders.'},
+  {q:'What does a physical material control?', o:['The colour of a surface','Friction, restitution (bounce) and surface type','The mesh shape','Lighting'], a:1, w:'Physical materials describe how a surface behaves physically, not how it looks.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Reset the pins
+
+Add a key that puts all ten pins and the ball back where they started.
+
+<details>
+<summary>Show a solution</summary>
+
+Each pin remembers its start transform on BeginPlay and restores it on request:
+
+<BP name="BP_Pin" graph="Event Graph" rows={[
+  ['ev:Event BeginPlay', 'fn:Set StartTransform|Get Actor Transform'],
+  ['ev:Custom Event: ResetPin', 'fn:Set Physics Linear Velocity|Mesh|(0,0,0)', 'fn:Set Physics Angular Velocity in Degrees|Mesh|(0,0,0)', 'fn:Set Actor Transform|StartTransform|Teleport: ✓'],
+]} />
+
+In the Level Blueprint, on a key press, **Get All Actors of Class (BP_Pin)** → **For Each Loop** → **ResetPin**, then reset the ball the same way. Zeroing velocity first matters: a teleported body keeps its speed otherwise. **Get All Actors of Class** is fine for a one-off reset; lesson 2-3 explains why not to use it every frame.
+</details>
+
+### 2. Score a strike
+
+Show "STRIKE!" when all ten pins are down after the first ball.
+
+<details>
+<summary>Show a solution</summary>
+
+In `Count Fallen Pins`, after the loop, compare the count with the number of pins:
+
+<BP name="BP_PinCounter" graph="Count Fallen Pins" rows={[
+  ['flow:Branch|Condition: Fallen == 10', 'fn:Print String|"STRIKE!"|Text Color: gold|Duration: 4'],
+  ['#false', 'fn:Print String|Format Text "{0} pins down"'],
+]} />
+
+Reset `Fallen` to 0 at the start of the function, or the count keeps growing on later throws. Lesson 7-1 replaces Print String with real on-screen text.
+</details>
+
+### 3. A bumper wall
+
+Add side walls that the ball bounces off but the character can walk through.
+
+<details>
+<summary>Show a solution</summary>
+
+Make a custom **object channel** in **Project Settings > Collision > New Object Channel**, called `Ball`, default response Block. Set the ball's collision preset to **Custom**, object type `Ball`.
+
+On the bumper walls, choose **Custom** collision: **Block** the `Ball` channel, **Ignore** `Pawn`. Now the character walks through and the ball bounces back (give the bumpers a physical material with restitution 0.8). Custom channels are how games keep projectiles, characters and vehicles colliding only with what they should.
+</details>

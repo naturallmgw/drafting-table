@@ -1,0 +1,345 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Enhanced Input"
+sheet: a
+module: a6
+meta: about 90 minutes · after lesson 1-5 · 2 C++ files (optional) · 5-question quiz · 3 exercises
+lede: "Unreal's input system separates what the player presses from what the game does. You'll make Input Actions for moving, looking and sprinting, map keyboard, mouse and gamepad to them in a Mapping Context with modifiers and triggers, and use them to fly a camera drone. Then you'll swap contexts at runtime for a menu, let players rebind keys, and see the same drone in C++."
+video: j53dLKWihE0
+videoNote: "A clear overview of Input Actions, Mapping Contexts, modifiers and triggers, set up from scratch. This lesson uses the same pieces to build a drone you can fly with keyboard, mouse and gamepad."
+more:
+  - 4HeI9YaTETc
+next:
+  href: lessons/first-blueprint/
+  label: "Next sheet: your first Blueprint"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Keys, contexts, actions, events
+
+<Fig name="a6-input" wide caption="Physical keys on the left are mapped to <b>Input Actions</b> by an <b>Input Mapping Context</b>, which can also change the values on the way (modifiers). Your pawn only listens for actions and their events. Swap the context and the same pawn responds to different keys." />
+
+Old Unreal games asked "is the W key down?". Enhanced Input asks "does the player want to *move*?", and keeps the answer to "which key means move" in data. Four kinds of asset do the work:
+
+| Asset | Prefix | Holds |
+|---|---|---|
+| **Input Action** | `IA_` | One thing the player can do, and its **value type**: Digital (bool), Axis1D (float), Axis2D (Vector2D) or Axis3D |
+| **Input Mapping Context** | `IMC_` | A list of key → action mappings, each with optional **modifiers** and **triggers** |
+| **Modifiers** | | Change a value before the action sees it: Negate, Swizzle (swap X and Y), Dead Zone, Scalar, Smooth |
+| **Triggers** | | Decide when an action fires: Down, Pressed, Released, Hold, Tap, Pulse, Chorded |
+
+Every action reports **events**: **Started** (just began), **Triggered** (firing, every frame for held axes), **Ongoing**, **Completed** (released) and **Canceled**.
+
+## <span class="sec-tag">Step 1</span>Make the actions
+
+In `MyGame/Input`, right-click > **Input > Input Action** three times:
+
+<Steps title="Three Input Actions">
+
+1. `IA_Move`: **Value Type** `Axis2D (Vector2D)`. X will mean right/left, Y forward/back.
+2. `IA_Look`: **Value Type** `Axis2D (Vector2D)`. X turns, Y looks up and down.
+3. `IA_Sprint`: **Value Type** `Digital (bool)`.
+4. Also make `IA_Ascend`: `Axis1D (float)`, for flying up and down.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>The mapping context
+
+Right-click > **Input > Input Mapping Context**, name it `IMC_Drone`, and open it. Press **+** next to **Mappings** for each action, then **+** next to an action to add keys.
+
+<Steps title="Map the keys">
+
+1. **IA_Move**: add **W** with modifier **Swizzle Input Axis Values** (order `YXZ`), so W's value lands on Y (forward). Add **S** with **Swizzle** and **Negate**. Add **D** with no modifiers (X positive is right). Add **A** with **Negate**.
+2. Also on **IA_Move**: add **Gamepad Left Thumbstick 2D-Axis** with a **Dead Zone** modifier (lower threshold 0.2), so a worn stick doesn't drift.
+3. **IA_Look**: add **Mouse XY 2D-Axis**, with **Negate** set to Y only, so moving the mouse up looks up. Add **Gamepad Right Thumbstick 2D-Axis** with **Dead Zone** and a **Scalar** of `(2, 2, 1)` so the stick turns at a sensible speed.
+4. **IA_Sprint**: add **Left Shift** and **Gamepad Left Thumbstick Button**.
+5. **IA_Ascend**: add **E** (value 1), **Q** with **Negate**, **Gamepad Right Shoulder**, and **Gamepad Left Shoulder** with **Negate**.
+
+</Steps>
+
+<Callout kind="tip" title="Why Swizzle?">
+A key press is a single number: 1 when down. Mapped to a 2D action, that number goes into X. Swizzle `YXZ` swaps X and Y, so W gives (0, 1): forward. Negate turns it into (0, −1) for S. Once you've seen it, the whole WASD setup is four lines.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>A drone pawn
+
+A **Pawn** is an actor a player (or AI) can control. Make `BP_Drone`: **Blueprint Class > Pawn**.
+
+<Steps title="Build BP_Drone">
+
+1. Add a **Sphere** (Static Mesh) as the root, scaled to 0.5. Set its collision preset to **Pawn**.
+2. Add a **Camera** as its child.
+3. Add a **Floating Pawn Movement** component. It moves the pawn smoothly with acceleration, with no gravity. Set **Max Speed** to 1200.
+4. In **Class Defaults** (toolbar), set **Auto Possess Player** to **Player 0**, so the player controls it when it's placed in the level. Tick **Use Controller Rotation Yaw** and **Use Controller Rotation Pitch**, so the drone faces wherever the player looks.
+5. Place one `BP_Drone` in `L_Courtyard`, a few metres up.
+
+</Steps>
+
+Auto Possess is a shortcut. In Sheet 4, the Game Mode spawns and possesses the player's pawn instead.
+
+## <span class="sec-tag">Step 4</span>Add the context, then listen
+
+A context does nothing until it's added to the player's **Enhanced Input Local Player Subsystem**, an object that exists for each local player.
+
+<BP name="BP_Drone" graph="Event Graph" rows={[
+  ['ev:Event Possessed|New Controller', 'fn:Cast To PlayerController|Object: New Controller', 'fn:Get Enhanced Input Local Player Subsystem|Player Controller: As Player Controller', 'fn:Add Mapping Context|Mapping Context: IMC_Drone|Priority: 0'],
+]} note="<b>Event Possessed</b> runs when a controller takes over this pawn. Adding the context here (rather than BeginPlay) works for pawns that are possessed later, too." />
+
+Now handle each action. Right-click in the graph and type the action's name, for example `IA_Move`, to get its event node.
+
+<BP name="BP_Drone" graph="Event Graph" rows={[
+  ['ev:EnhancedInputAction IA_Move|Triggered|Action Value (Vector2D)', 'fn:Add Movement Input|World Direction: Get Actor Forward Vector|Scale Value: Action Value Y', 'fn:Add Movement Input|World Direction: Get Actor Right Vector|Scale Value: Action Value X'],
+  ['ev:EnhancedInputAction IA_Look|Triggered|Action Value (Vector2D)', 'fn:Add Controller Yaw Input|Val: Action Value X', 'fn:Add Controller Pitch Input|Val: Action Value Y'],
+  ['ev:EnhancedInputAction IA_Ascend|Triggered|Action Value (float)', 'fn:Add Movement Input|World Direction: (0, 0, 1)|Scale Value: Action Value'],
+  ['ev:EnhancedInputAction IA_Sprint|Started', 'fn:Set Max Speed|Target: FloatingPawnMovement|3000'],
+  ['ev:EnhancedInputAction IA_Sprint|Completed', 'fn:Set Max Speed|Target: FloatingPawnMovement|1200'],
+]} note="<b>Add Movement Input</b> doesn't move anything itself: it tells the movement component which way to go this frame, and the component handles speed and acceleration." />
+
+Press Play. Fly with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>, look with the mouse, rise and sink with <kbd>E</kbd>/<kbd>Q</kbd>, and hold <kbd>Shift</kbd> to sprint. Plug in a gamepad: the sticks and shoulders work too, with no extra code.
+
+<Callout kind="unreal" title="Seeing what input is doing">
+While playing, open the console and type `showdebug enhancedinput`. Unreal lists every active mapping context, each action and its current value. When a key "doesn't work", this answers whether the context was added and whether the action fires.
+</Callout>
+
+## <span class="sec-tag">Step 5</span>Triggers: hold, tap and chords
+
+Triggers turn raw presses into game-friendly events. Add them on the mapping (per key) or on the Input Action (for all keys).
+
+| Trigger | Fires | Example |
+|---|---|---|
+| **Down** (default) | Every frame while held | Sprint, move |
+| **Pressed** | Once on press | Jump, shoot a single shot |
+| **Released** | Once on release | Throw after aiming |
+| **Hold** | After held for a time (and optionally once) | "Hold E to open" |
+| **Tap** | Released within a short time | Quick melee vs held heavy attack |
+| **Pulse** | Repeatedly while held, at an interval | A burst-fire weapon |
+| **Chorded Action** | Only while another action is also active | Shift + Click |
+
+Try one: make `IA_Scan` (Digital), map **F** with a **Hold** trigger of 1.0 second, **Is One Shot** ticked. Its **Triggered** event fires once, after the key has been held for a second; **Ongoing** fires while you're still holding, so you can fill a progress bar.
+
+## <span class="sec-tag">Step 6</span>Contexts for different situations
+
+Contexts stack, with a **priority**. Higher priority mappings win when two use the same key. That lets you add `IMC_Menu` when a menu opens, so <kbd>Esc</kbd> and the arrow keys mean menu things, then remove it when the menu closes.
+
+<BP name="BP_Drone" graph="Event Graph" rows={[
+  ['ev:EnhancedInputAction IA_OpenMap|Started', 'fn:Get Enhanced Input Local Player Subsystem', 'fn:Remove Mapping Context|IMC_Drone', 'fn:Add Mapping Context|IMC_Map|Priority: 1'],
+]} note="A vehicle, a menu, a map screen or a cutscene can each have its own context. Sheet 7's menus use this pattern." />
+
+## <span class="sec-tag">Step 7</span>Letting players rebind keys
+
+In UE 5.3 and later, Enhanced Input has **user settings** that save rebinding per player.
+
+<Steps title="Turn on rebinding">
+
+1. **Project Settings > Engine > Enhanced Input**: tick **Enable User Settings**.
+2. Open each Input Action, and under **Player Mappable Key Settings** give it a **Name** and **Display Name** such as `Move`.
+3. In `IMC_Drone`, on each mapping, set **Player Mappable Key Settings** to **Inherit from Input Action**.
+4. Now a settings screen can list mappings and call **Map Player Key** on the Enhanced Input user settings, then **Save Settings**. Lesson 7-2 builds that screen.
+
+</Steps>
+
+## <span class="sec-tag">Optional</span>The drone in C++
+
+If you're curious how input looks in code, here's `BP_Drone`'s logic as a C++ pawn. Sheet 4's characters are written this way; you don't need to add it to your project yet. It also needs `"EnhancedInput"` in your module's dependencies (lesson 3-1 shows the `Build.cs` file).
+
+<Code file="DronePawn.h" on="Source/MyGame">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Pawn.h"
+#include "DronePawn.generated.h"
+
+class UInputMappingContext;
+class UInputAction;
+class UFloatingPawnMovement;
+class UCameraComponent;
+struct FInputActionValue;
+
+UCLASS()
+class MYGAME_API ADronePawn : public APawn
+{
+    GENERATED_BODY()
+
+public:
+    ADronePawn();
+    virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+    virtual void PossessedBy(AController* NewController) override;
+
+protected:
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> Body;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UCameraComponent> Camera;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UFloatingPawnMovement> Movement;
+
+    // Assets are picked in the Blueprint subclass's Class Defaults, not hard-coded.
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputMappingContext> DroneContext;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> MoveAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> LookAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> AscendAction;
+    UPROPERTY(EditDefaultsOnly, Category = "Input") TObjectPtr<UInputAction> SprintAction;
+
+    UPROPERTY(EditAnywhere, Category = "Drone") float CruiseSpeed = 1200.f;
+    UPROPERTY(EditAnywhere, Category = "Drone") float SprintSpeed = 3000.f;
+
+private:
+    void Move(const FInputActionValue& Value);
+    void Look(const FInputActionValue& Value);
+    void Ascend(const FInputActionValue& Value);
+    void StartSprint();
+    void StopSprint();
+};
+```
+</Code>
+
+<Code file="DronePawn.cpp" on="Source/MyGame">
+```cpp
+#include "DronePawn.h"
+#include "Camera/CameraComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "GameFramework/FloatingPawnMovement.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "InputActionValue.h"
+
+ADronePawn::ADronePawn()
+{
+    Body = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Body"));
+    SetRootComponent(Body);
+    Body->SetCollisionProfileName(TEXT("Pawn"));
+
+    Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
+    Camera->SetupAttachment(Body);
+
+    Movement = CreateDefaultSubobject<UFloatingPawnMovement>(TEXT("Movement"));
+    Movement->MaxSpeed = CruiseSpeed;
+
+    bUseControllerRotationYaw = true;
+    bUseControllerRotationPitch = true;
+}
+
+void ADronePawn::PossessedBy(AController* NewController)
+{
+    Super::PossessedBy(NewController);
+
+    // Add our mapping context to this player's input subsystem.
+    if (APlayerController* PC = Cast<APlayerController>(NewController))
+    {
+        if (UEnhancedInputLocalPlayerSubsystem* Input =
+                ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+        {
+            Input->AddMappingContext(DroneContext, 0);
+        }
+    }
+}
+
+void ADronePawn::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+    Super::SetupPlayerInputComponent(PlayerInputComponent);
+
+    UEnhancedInputComponent* Input = CastChecked<UEnhancedInputComponent>(PlayerInputComponent);
+    Input->BindAction(MoveAction, ETriggerEvent::Triggered, this, &ADronePawn::Move);
+    Input->BindAction(LookAction, ETriggerEvent::Triggered, this, &ADronePawn::Look);
+    Input->BindAction(AscendAction, ETriggerEvent::Triggered, this, &ADronePawn::Ascend);
+    Input->BindAction(SprintAction, ETriggerEvent::Started, this, &ADronePawn::StartSprint);
+    Input->BindAction(SprintAction, ETriggerEvent::Completed, this, &ADronePawn::StopSprint);
+}
+
+void ADronePawn::Move(const FInputActionValue& Value)
+{
+    const FVector2D Axis = Value.Get<FVector2D>();
+    AddMovementInput(GetActorForwardVector(), Axis.Y);
+    AddMovementInput(GetActorRightVector(), Axis.X);
+}
+
+void ADronePawn::Look(const FInputActionValue& Value)
+{
+    const FVector2D Axis = Value.Get<FVector2D>();
+    AddControllerYawInput(Axis.X);
+    AddControllerPitchInput(Axis.Y);
+}
+
+void ADronePawn::Ascend(const FInputActionValue& Value)
+{
+    AddMovementInput(FVector::UpVector, Value.Get<float>());
+}
+
+void ADronePawn::StartSprint() { Movement->MaxSpeed = SprintSpeed; }
+void ADronePawn::StopSprint()  { Movement->MaxSpeed = CruiseSpeed; }
+```
+</Code>
+
+The pattern to notice: input assets are `UPROPERTY` fields set in the editor, the context is added on possession, and each action is bound to a member function with the event you want.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Nothing responds to keys | Mapping context never added, or the pawn isn't possessed | Check Event Possessed runs; set Auto Possess Player; use `showdebug enhancedinput` |
+| W moves sideways | Swizzle missing on W/S | Add **Swizzle Input Axis Values** (YXZ) to W and S |
+| Looking up and down is inverted | Mouse Y negated twice, or not at all | Toggle **Negate** Y on the Mouse XY mapping |
+| Gamepad drifts on its own | No dead zone | Add a **Dead Zone** modifier to stick mappings |
+| Sprint stays on after releasing | Only Started is handled | Handle **Completed** too |
+| Two contexts fight over a key | Equal priorities | Give the context that should win a higher priority |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does an Input Mapping Context contain?', o:['The pawn\'s movement code','Which keys map to which Input Actions, with their modifiers and triggers','The list of levels','Rebinding UI'], a:1, w:'Contexts are data: key → action, plus how values are modified and when the action fires.'},
+  {q:'Why is a Swizzle modifier put on the W key for a 2D move action?', o:['To invert it','To move its 1D value from X into Y, so W means forward','To add a dead zone','To make it fire once'], a:1, w:'A key press is one number, which lands in X. Swizzle YXZ moves it to Y.'},
+  {q:'Which event of an action should turn sprint off?', o:['Started','Triggered','Completed','Ongoing'], a:2, w:'Completed fires when the action ends, for example when the key is released.'},
+  {q:'You want "hold E for one second to open". Which trigger?', o:['Pressed','Tap','Hold','Pulse'], a:2, w:'Hold fires once the key has been held for the set time; Ongoing fires meanwhile.'},
+  {q:'Where is a context added for a player?', o:['To the pawn\'s mesh','To the Enhanced Input Local Player Subsystem of that player','To the level','To the Game Mode'], a:1, w:'Each local player has a subsystem holding their active contexts.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Mouse sensitivity
+
+Add a sensitivity setting so look speed can be turned up or down without editing the context.
+
+<details>
+<summary>Show a solution</summary>
+
+Add a float variable `LookSensitivity` (default 1.0, Instance Editable) to `BP_Drone` and multiply both look values by it:
+
+<BP name="BP_Drone" graph="Event Graph" rows={[
+  ['ev:EnhancedInputAction IA_Look|Triggered|Action Value', 'fn:Add Controller Yaw Input|Val: Action Value X × LookSensitivity', 'fn:Add Controller Pitch Input|Val: Action Value Y × LookSensitivity'],
+]} />
+
+Keeping sensitivity in code rather than a Scalar modifier means a settings menu (lesson 7-2) can change it at runtime and save it. Many games have separate mouse and gamepad sensitivity; you'd use two Input Actions, or check which device last sent input.
+</details>
+
+### 2. A boost that needs a hold
+
+Add a boost: hold Space for half a second, then the drone dashes forward once.
+
+<details>
+<summary>Show a solution</summary>
+
+Make `IA_Boost` (Digital) and map **Space** with a **Hold** trigger: **Hold Time Threshold** 0.5, **Is One Shot** ticked.
+
+<BP name="BP_Drone" graph="Event Graph" rows={[
+  ['ev:EnhancedInputAction IA_Boost|Triggered', 'fn:Get Velocity', 'fn:Set Velocity|Target: FloatingPawnMovement|Velocity: Get Actor Forward Vector × 4000'],
+]} />
+
+Because the trigger is one-shot, Triggered fires once per hold. Use **Ongoing** to show a charging effect while the key is held but not yet past the threshold.
+</details>
+
+### 3. Find the missing input
+
+A classmate's drone ignores the gamepad's right stick but the mouse works. List three things to check, in order.
+
+<details>
+<summary>Show a solution</summary>
+
+1. **Is the mapping there?** Open the context: is **Gamepad Right Thumbstick 2D-Axis** mapped to `IA_Look`? (Not the "X-Axis" single-axis version, which only gives one number.)
+2. **Is something eating the value?** A **Dead Zone** with a high threshold, or a **Scalar** of 0, makes the stick do nothing. Check the modifiers on that mapping and on the Input Action itself.
+3. **What does the game see?** Play, open the console, type `showdebug enhancedinput`, and move the stick. If `IA_Look` shows a value, the problem is in the Blueprint; if not, it's in the mapping.
+
+Working from data to code like this solves most input problems in a couple of minutes.
+</details>
