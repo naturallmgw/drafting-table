@@ -1,0 +1,332 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "UMG and a HUD: health, ammo, crosshair and hit markers"
+sheet: u
+module: u1
+meta: about 2 hours · after Sheet 4 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Unreal's UI system is UMG: you lay widgets out visually in a Widget Blueprint and drive them from Blueprint or C++. You'll build a HUD with a health bar, an ammo counter, a crosshair and a hit marker that flashes when a shot lands, anchored so it fits any screen. The C++ base class finds its widgets by name and updates them only when something changes, through the delegates from Sheet 4, not every frame."
+video: SDpHfF6ZaRY
+videoNote: "Building user widgets and a HUD with C++ behind them, the same split this lesson uses. The second video builds a full FPS HUD in C++."
+more:
+  - J0HMdANGHwo
+buildsOn:
+  - hitscan-weapons
+  - health-damage
+next:
+  href: lessons/menus-settings/
+  label: "Next: main menu, pause menu and settings"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Anchors and events
+
+<Fig name="u1-hud" wide caption="Each widget is <b>anchored</b> to a corner or the centre of the screen, so it stays there at any resolution. The HUD doesn't poll: the health component <b>broadcasts</b> when health changes and the widget updates once. A <b>property binding</b> would instead run every frame for every bound widget." />
+
+| Term | Means |
+|---|---|
+| **Widget Blueprint** | A UI asset: a **Designer** tab for layout and a **Graph** tab for logic |
+| **Canvas Panel** | Free placement with **anchors**; usually the root of a HUD |
+| **Anchor** | The point of the parent a widget is pinned to (corner, edge, centre, or stretched) |
+| **DPI scaling** | Project setting that scales UI with screen size (by shortest side by default) |
+| **BindWidget** | C++ property whose value is the widget of the same name in the Widget Blueprint |
+| **Widget animation** | A timeline in the Widget Blueprint (fades, pops) you can play from code |
+
+<Callout kind="unity" title="Coming from Unity?">
+Widget Blueprints are like a uGUI **Canvas prefab**; anchors work the same way (Unity's anchor presets ≈ UMG anchor presets). **Canvas Scaler** ≈ Unreal's **DPI Scaling** rule. UI Toolkit's data-binding mindset matches "update on events" here.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A C++ base for the HUD widget
+
+The C++ class declares the widgets it needs; the Widget Blueprint (made from it) provides them. If a name is missing, the Widget Blueprint won't compile and tells you which, which beats a null pointer at runtime.
+
+<Code file="HUDWidget.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Blueprint/UserWidget.h"
+#include "HUDWidget.generated.h"
+
+class UProgressBar;
+class UTextBlock;
+class UImage;
+class UWidgetAnimation;
+class UHealthComponent;
+class AHitscanRifle;
+
+UCLASS(Abstract)
+class MYGAME_API UHUDWidget : public UUserWidget
+{
+    GENERATED_BODY()
+
+public:
+    // Call when the player picks up or switches weapon.
+    UFUNCTION(BlueprintCallable, Category = "HUD")
+    void SetRifle(AHitscanRifle* Rifle);
+
+    UFUNCTION(BlueprintCallable, Category = "HUD")
+    void ShowHitMarker(bool bKilled);
+
+protected:
+    virtual void NativeConstruct() override;
+    virtual void NativeDestruct() override;
+
+    // These must exist in the Widget Blueprint with exactly these names.
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UProgressBar> HealthBar;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> AmmoText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> HitMarker;
+
+    // Optional: a widget animation named HitMarkerFlash in the Widget Blueprint.
+    UPROPERTY(Transient, meta = (BindWidgetAnimOptional)) TObjectPtr<UWidgetAnimation> HitMarkerFlash;
+
+    UPROPERTY(EditAnywhere, Category = "HUD") FLinearColor HealthyColor = FLinearColor(0.2f, 0.8f, 0.3f);
+    UPROPERTY(EditAnywhere, Category = "HUD") FLinearColor LowHealthColor = FLinearColor(0.9f, 0.15f, 0.1f);
+    UPROPERTY(EditAnywhere, Category = "HUD") FLinearColor KillMarkerColor = FLinearColor(0.9f, 0.15f, 0.1f);
+
+private:
+    UFUNCTION() void HandleHealthChanged(float NewHealth, float MaxHealth, float Delta);
+    UFUNCTION() void HandleAmmoChanged(int32 InMagazine, int32 InReserve);
+
+    TWeakObjectPtr<UHealthComponent> Health;
+    TWeakObjectPtr<AHitscanRifle> CurrentRifle;
+};
+```
+</Code>
+
+<Code file="HUDWidget.cpp" on="Source/MyGame/Private">
+```cpp
+#include "HUDWidget.h"
+#include "HealthComponent.h"
+#include "HitscanRifle.h"
+#include "Components/ProgressBar.h"
+#include "Components/TextBlock.h"
+#include "Components/Image.h"
+#include "Animation/WidgetAnimation.h"
+
+void UHUDWidget::NativeConstruct()
+{
+    Super::NativeConstruct();
+    HitMarker->SetVisibility(ESlateVisibility::Hidden);
+
+    if (APawn* Pawn = GetOwningPlayerPawn())
+    {
+        if (UHealthComponent* H = Pawn->FindComponentByClass<UHealthComponent>())
+        {
+            Health = H;
+            H->OnHealthChanged.AddDynamic(this, &UHUDWidget::HandleHealthChanged);
+            HandleHealthChanged(H->GetHealth(), H->GetMaxHealth(), 0.f);   // show the starting value
+        }
+    }
+}
+
+void UHUDWidget::NativeDestruct()
+{
+    // Unbind so a destroyed widget is never called (e.g. after respawn creates a new one).
+    if (UHealthComponent* H = Health.Get())
+    {
+        H->OnHealthChanged.RemoveDynamic(this, &UHUDWidget::HandleHealthChanged);
+    }
+    SetRifle(nullptr);
+    Super::NativeDestruct();
+}
+
+void UHUDWidget::HandleHealthChanged(float NewHealth, float MaxHealth, float Delta)
+{
+    const float Fraction = MaxHealth > 0.f ? NewHealth / MaxHealth : 0.f;
+    HealthBar->SetPercent(Fraction);
+    HealthBar->SetFillColorAndOpacity(Fraction < 0.3f ? LowHealthColor : HealthyColor);
+}
+
+void UHUDWidget::SetRifle(AHitscanRifle* Rifle)
+{
+    if (AHitscanRifle* Old = CurrentRifle.Get())
+    {
+        Old->OnAmmoChanged.RemoveDynamic(this, &UHUDWidget::HandleAmmoChanged);
+    }
+    CurrentRifle = Rifle;
+    if (Rifle)
+    {
+        Rifle->OnAmmoChanged.AddDynamic(this, &UHUDWidget::HandleAmmoChanged);
+    }
+    AmmoText->SetVisibility(Rifle ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+}
+
+void UHUDWidget::HandleAmmoChanged(int32 InMagazine, int32 InReserve)
+{
+    AmmoText->SetText(FText::Format(NSLOCTEXT("HUD", "Ammo", "{0} / {1}"), InMagazine, InReserve));
+}
+
+void UHUDWidget::ShowHitMarker(bool bKilled)
+{
+    HitMarker->SetColorAndOpacity(bKilled ? KillMarkerColor : FLinearColor::White);
+    HitMarker->SetVisibility(ESlateVisibility::HitTestInvisible);
+    if (HitMarkerFlash)
+    {
+        PlayAnimation(HitMarkerFlash);   // the animation fades it out at the end
+    }
+}
+```
+</Code>
+
+Notes:
+
+- **`NSLOCTEXT`** makes the text translatable (lesson 10-3); `FText::Format` puts the numbers in.
+- **HitTestInvisible** shows a widget but lets clicks pass through. HUD elements should never block the mouse.
+- Binding in `NativeConstruct` and unbinding in `NativeDestruct` keeps a respawned player's new HUD from leaving old bindings behind.
+
+## <span class="sec-tag">Step 2</span>Create the HUD from an AHUD class
+
+<Code file="GameHUD.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/HUD.h"
+#include "GameHUD.generated.h"
+
+class UHUDWidget;
+
+// One per local player. Creates the HUD widget; set it as the Game Mode's HUD Class.
+UCLASS()
+class MYGAME_API AGameHUD : public AHUD
+{
+    GENERATED_BODY()
+
+public:
+    UHUDWidget* GetHUDWidget() const { return Widget; }
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(EditDefaultsOnly, Category = "HUD")
+    TSubclassOf<UHUDWidget> WidgetClass;
+
+private:
+    UPROPERTY()
+    TObjectPtr<UHUDWidget> Widget;
+};
+```
+</Code>
+
+<Code file="GameHUD.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GameHUD.h"
+#include "HUDWidget.h"
+#include "GameFramework/PlayerController.h"
+
+void AGameHUD::BeginPlay()
+{
+    Super::BeginPlay();
+    APlayerController* PC = GetOwningPlayerController();
+    if (PC && WidgetClass)
+    {
+        Widget = CreateWidget<UHUDWidget>(PC, WidgetClass);
+        Widget->AddToViewport();
+    }
+}
+```
+</Code>
+
+The HUD actor exists only on the machine of the player it belongs to, which makes it the right owner for screen UI (and keeps Sheet 9's multiplayer simple: servers never create widgets).
+
+## <span class="sec-tag">Step 3</span>Lay out the Widget Blueprint
+
+<Steps title="WBP_HUD">
+
+1. Build. Right-click > **User Interface > Widget Blueprint**, parent **HUDWidget**, name it `WBP_HUD`.
+2. From the Palette, drag a **Canvas Panel** in as the root.
+3. Add a **Progress Bar** named exactly `HealthBar`. Anchor: bottom-left (the anchor preset with the flower in the bottom-left). Position (40, −60), size 300 × 24, **Alignment** (0, 1).
+4. Add a **Text** named `AmmoText`, anchored bottom-right, alignment (1, 1), position (−40, −50), font size 32, **Justification** right.
+5. Add an **Image** named `Crosshair` with a small crosshair texture, anchored centre, alignment (0.5, 0.5), position (0, 0), size 32 × 32. **Visibility**: Not Hit-Testable.
+6. Add another **Image** named `HitMarker`, same anchor and alignment, with an X-shaped texture.
+7. In the **Animations** panel, add `HitMarkerFlash`: track the HitMarker's **Render Opacity** from 1 to 0 over 0.25 s and **Render Transform > Scale** from 1.3 to 1.
+8. Compile. If a BindWidget name is wrong, the compiler says so.
+9. Create `BP_GameHUD` from `GameHUD`, set **Widget Class** to `WBP_HUD`, and set it as **HUD Class** in your Game Mode.
+
+</Steps>
+
+<BP name="BP_HeroCharacter" graph="Event Graph" rows={[
+  ['ev:On Rifle Equipped', 'fn:Get HUD|Player Controller', 'pure:Cast to BP_GameHUD', 'fn:Get HUD Widget', 'fn:Set Rifle|Rifle'],
+]} note="When the player equips a rifle, tell the HUD which weapon to listen to. The rifle broadcasts ammo, the HUD shows it." />
+
+## <span class="sec-tag">Step 4</span>Hit markers from the rifle
+
+The rifle knows when a shot does damage. Add a delegate to it (lesson 4-5's class) and broadcast after `ApplyPointDamage`:
+
+<Code file="HitscanRifle hit confirm" on="additions to lesson 4-5's rifle" check="skip">
+```cpp
+// HitscanRifle.h
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnRifleHitConfirmed, bool, bKilled);
+// ...inside the class:
+UPROPERTY(BlueprintAssignable, Category = "Rifle") FOnRifleHitConfirmed OnHitConfirmed;
+
+// HitscanRifle.cpp, in Shoot(), replacing the ApplyPointDamage call:
+const float Dealt = UGameplayStatics::ApplyPointDamage(Target, Damage, ToAim, Hit,
+                                                       OwnerPawn ? OwnerPawn->GetController() : nullptr, this, nullptr);
+if (Dealt > 0.f)
+{
+    const UHealthComponent* TargetHealth = Target->FindComponentByClass<UHealthComponent>();
+    OnHitConfirmed.Broadcast(TargetHealth && TargetHealth->IsDead());
+}
+```
+</Code>
+
+Then in `SetRifle`, also bind `OnHitConfirmed` to `ShowHitMarker`. The marker turns red on a kill. In multiplayer (Sheet 9) the server confirms hits; the same delegate is then fired from a client RPC.
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Widget Blueprint won't compile: "required widget binding not found" | Name differs from the BindWidget property | Rename the widget exactly (`HealthBar`) |
+| Health bar never moves | Bound before the pawn exists, or no health component | Create the HUD after possession; check the component |
+| UI in the wrong place on another resolution | Anchored top-left with absolute positions | Anchor to the nearest corner or the centre |
+| HUD blocks clicks in the world | Widgets are Visible | Make HUD widgets **Not Hit-Testable** |
+| Crash after respawn | Old widget still bound to a destroyed component | Unbind in `NativeDestruct`; weak pointers |
+| HUD slow with many widgets | Property bindings everywhere | Update on events instead |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does an anchor do?', o:['Locks a widget\'s colour','Pins a widget to a point of its parent so it stays there at any screen size','Prevents clicks','Plays animations'], a:1, w:'Anchors define what the position is relative to.'},
+  {q:'Why update the HUD on events rather than with property bindings?', o:['Bindings don\'t work','Bindings run every frame per widget; events run only when something changes','Events are required in C++','For localisation'], a:1, w:'Event-driven UI does less work.'},
+  {q:'What does meta = (BindWidget) do?', o:['Creates a widget at runtime','Fills the property with the Widget Blueprint\'s widget of the same name, and fails to compile if it\'s missing','Hides the widget','Makes it focusable'], a:1, w:'BindWidget links C++ to the designer by name.'},
+  {q:'Which visibility should HUD elements usually have?', o:['Visible','Hit-test invisible (not hit-testable)','Collapsed','Hidden'], a:1, w:'Shown but not catching mouse clicks.'},
+  {q:'Where is a good place to create the HUD widget?', o:['The Game Mode on the server','An AHUD or the local player controller','Every actor\'s BeginPlay','The level Blueprint of every map'], a:1, w:'They exist per local player.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Damage direction indicator
+
+When hit, show a red arc around the crosshair pointing towards where the shot came from.
+
+<details>
+<summary>Show a solution</summary>
+
+The health component's `OnHealthChanged` doesn't say where from, so bind the pawn's `OnTakePointDamage` (lesson 5-6) too. Get the direction to the shooter in the player's local space: `const FVector Local = Pawn->GetActorRotation().UnrotateVector(ShotFromDirection * -1.f);` and the angle `FMath::RadiansToDegrees(FMath::Atan2(Local.Y, Local.X))`. Set the arc image's **Render Transform Angle** to that angle and play a fade animation. For several hits, use a small pool of arc widgets.
+</details>
+
+### 2. Health bar above enemies
+
+Show a small health bar above each enemy, only after it has been damaged.
+
+<details>
+<summary>Show a solution</summary>
+
+Make `WBP_EnemyHealth` (a progress bar) and add a **Widget Component** to the enemy, **Space: Screen**, **Draw Size** 120 × 12, placed above the head. In the enemy's BeginPlay, get the widget with `GetUserWidgetObject()`, hide it, and bind the health component's `OnHealthChanged` to set its percent and show it; hide it again after 5 s without damage (a timer). Screen space keeps it a constant size and always facing the camera.
+</details>
+
+### 3. Crosshair spread
+
+Make the crosshair lines spread apart while the rifle's spread grows (lesson 4-5's `CurrentSpread`).
+
+<details>
+<summary>Show a solution</summary>
+
+Build the crosshair from four small images in a Canvas Panel inside a widget `WBP_Crosshair`. Spread changes every frame while firing, so here a tick is right: in `NativeTick`, read the rifle's current spread (add a getter), convert degrees to pixels (`Offset = BasePixels + Spread * PixelsPerDegree`) and set each line's `RenderTranslation` (top: (0, −Offset), right: (Offset, 0)…). One widget ticking is cheap; avoid ticking dozens.
+</details>

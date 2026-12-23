@@ -290,6 +290,7 @@ namespace Algo {
 }
 
 // ---------- smart pointers ----------
+template <typename T> inline void Swap(T& A, T& B) { T Tmp = static_cast<T&&>(A); A = static_cast<T&&>(B); B = static_cast<T&&>(Tmp); }
 template <typename T> class TSharedPtr { public: std::shared_ptr<T> P; TSharedPtr() {} TSharedPtr(std::shared_ptr<T> p) : P(p) {} T* operator->() const { return P.get(); } T& operator*() const { return *P; } bool IsValid() const { return (bool)P; } explicit operator bool() const { return (bool)P; } T* Get() const { return P.get(); } void Reset() { P.reset(); } };
 template <typename T> class TSharedRef { public: std::shared_ptr<T> P; TSharedRef(std::shared_ptr<T> p) : P(p) {} T* operator->() const { return P.get(); } T& Get() const { return *P; } operator TSharedPtr<T>() const { return TSharedPtr<T>(P); } };
 template <typename T> class TWeakPtr { public: std::weak_ptr<T> P; TWeakPtr() {} TWeakPtr(const TSharedPtr<T>& s) : P(s.P) {} TSharedPtr<T> Pin() const { return TSharedPtr<T>(P.lock()); } bool IsValid() const { return !P.expired(); } };

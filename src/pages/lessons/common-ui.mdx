@@ -1,0 +1,301 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "CommonUI and gamepad navigation"
+sheet: u
+module: u4
+meta: about 2½ hours · after lesson 7-2 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Plain UMG menus work with a mouse and fight you with a gamepad: focus gets lost, Back does nothing, and button prompts show keyboard keys on a console. CommonUI is Epic's plugin for this, used in Fortnite and Lyra. You'll set it up, turn the menus from 7-2 into activatable screens on a stack so Back always closes the top one, let each screen say what input mode it wants, give focus to the right button, and show the right button icons for keyboard, Xbox and PlayStation automatically."
+video: uQisYatymjg
+videoNote: "Getting gamepad-friendly UI working with CommonUI. The second video explains activatable widgets and widget stacks, the core of this lesson."
+more:
+  - scILSi9qvTk
+buildsOn:
+  - menus-settings
+next:
+  href: lessons/materials/
+  label: "Next sheet: materials and the material editor"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>A stack of screens
+
+<Fig name="u4-commonui" wide caption="Screens are <b>activatable widgets</b> pushed onto a <b>stack</b>. Only the top one is active: it has focus and receives input, and Back pops it. Input actions show the right <b>icon</b> for whatever device the player last used." />
+
+| Piece | Job |
+|---|---|
+| **Common Activatable Widget** | A screen that can be activated and deactivated; says what input mode and focus it wants |
+| **Activatable Widget Stack** | Holds screens; pushing one deactivates the one below |
+| **Common Button Base** | A button with styles, selection, and an optional input action ("press A") |
+| **Common UI Input Data** | Which input actions mean Click and Back |
+| **Controller Data** | Per platform: the icons for each key and button |
+| **Common Game Viewport Client** | Routes input through CommonUI; required |
+
+<Callout kind="unity" title="Coming from Unity?">
+Unity's Input System **UI Input Module** and **EventSystem** handle focus and submit/cancel; you'd still write a screen stack yourself. CommonUI is that stack, the focus rules and the platform icons in one plugin.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>Set up CommonUI
+
+<Steps title="Plugin and project settings">
+
+1. **Edit > Plugins**: enable **Common UI**. Restart.
+2. **Project Settings > Engine > General Settings > Game Viewport Client Class**: **CommonGameViewportClient**.
+3. Create Input Actions `IA_UI_Confirm` and `IA_UI_Back` and a mapping context `IMC_UI` (Enter / gamepad bottom face button; Esc / gamepad right face button).
+4. **Project Settings > Game > Common Input Settings**: tick **Enable Enhanced Input Support**. Create a Blueprint of **CommonUIInputData**, set **Enhanced Input Click Action** and **Enhanced Input Back Action**, and assign it as **Input Data** here.
+5. Create **CommonInputBaseControllerData** Blueprints for Keyboard/Mouse and for Gamepad (one per gamepad type you support), fill their **Input Brush Data Map** with the key icons, and list them under **Platform Input > Windows > Controller Data**.
+6. Add `"CommonUI"` and `"CommonInput"` to `Build.cs`.
+
+</Steps>
+
+## <span class="sec-tag">Step 2</span>A base class for menu screens
+
+<Code file="MenuScreenBase.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CommonActivatableWidget.h"
+#include "MenuScreenBase.generated.h"
+
+UENUM(BlueprintType)
+enum class EMenuInputMode : uint8
+{
+    Menu,       // UI only, cursor visible, game paused or not as the screen decides
+    GameAndMenu,// UI on top of play (a radial menu)
+    Game        // a HUD layer
+};
+
+// Every menu screen derives from this: it gets the right input mode, focus and Back handling.
+UCLASS(Abstract)
+class MYGAME_API UMenuScreenBase : public UCommonActivatableWidget
+{
+    GENERATED_BODY()
+
+public:
+    UMenuScreenBase();
+
+protected:
+    virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;
+    virtual UWidget* NativeGetDesiredFocusTarget() const override;
+    virtual void NativeOnActivated() override;
+    virtual void NativeOnDeactivated() override;
+    virtual bool NativeOnHandleBackAction() override;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Screen") EMenuInputMode InputMode = EMenuInputMode::Menu;
+    UPROPERTY(EditDefaultsOnly, Category = "Screen") bool bPauseGame = false;
+
+    // Optional: name a widget "FirstFocus" in the designer to give it focus on open.
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> FirstFocus;
+};
+```
+</Code>
+
+<Code file="MenuScreenBase.cpp" on="Source/MyGame/Private">
+```cpp
+#include "MenuScreenBase.h"
+#include "Kismet/GameplayStatics.h"
+
+UMenuScreenBase::UMenuScreenBase()
+{
+    bIsBackHandler = true;   // Back (Esc / B) reaches NativeOnHandleBackAction
+}
+
+TOptional<FUIInputConfig> UMenuScreenBase::GetDesiredInputConfig() const
+{
+    switch (InputMode)
+    {
+    case EMenuInputMode::Menu:
+        return FUIInputConfig(ECommonInputMode::Menu, EMouseCaptureMode::NoCapture);
+    case EMenuInputMode::GameAndMenu:
+        return FUIInputConfig(ECommonInputMode::All, EMouseCaptureMode::CapturePermanently);
+    case EMenuInputMode::Game:
+    default:
+        return FUIInputConfig(ECommonInputMode::Game, EMouseCaptureMode::CapturePermanently_IncludingInitialMouseDown);
+    }
+}
+
+UWidget* UMenuScreenBase::NativeGetDesiredFocusTarget() const
+{
+    // CommonUI calls this when the screen becomes active, and again when a screen above it closes.
+    return FirstFocus ? FirstFocus.Get() : Super::NativeGetDesiredFocusTarget();
+}
+
+void UMenuScreenBase::NativeOnActivated()
+{
+    Super::NativeOnActivated();
+    if (bPauseGame)
+    {
+        UGameplayStatics::SetGamePaused(this, true);
+    }
+}
+
+void UMenuScreenBase::NativeOnDeactivated()
+{
+    if (bPauseGame)
+    {
+        UGameplayStatics::SetGamePaused(this, false);
+    }
+    Super::NativeOnDeactivated();
+}
+
+bool UMenuScreenBase::NativeOnHandleBackAction()
+{
+    // Default: close this screen; the one below becomes active and gets its focus back.
+    DeactivateWidget();
+    return true;
+}
+```
+</Code>
+
+Note how much the base class removes: no `SetInputMode`, no `bShowMouseCursor`, no focus code in each menu. When the top screen changes, CommonUI applies the new screen's input config and focus automatically.
+
+## <span class="sec-tag">Step 3</span>A root layout with layers
+
+<Code file="GameLayoutWidget.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CommonUserWidget.h"
+#include "GameLayoutWidget.generated.h"
+
+class UCommonActivatableWidgetStack;
+class UCommonActivatableWidget;
+
+// The one widget added to the viewport. Everything else is pushed onto its layers.
+UCLASS(Abstract)
+class MYGAME_API UGameLayoutWidget : public UCommonUserWidget
+{
+    GENERATED_BODY()
+
+public:
+    // Menus (pause, settings, inventory) go on the Menu layer, above the HUD.
+    UFUNCTION(BlueprintCallable, Category = "Layout")
+    UCommonActivatableWidget* PushMenu(TSubclassOf<UCommonActivatableWidget> ScreenClass);
+
+    // Modal pop-ups (confirm, error) go on the topmost layer.
+    UFUNCTION(BlueprintCallable, Category = "Layout")
+    UCommonActivatableWidget* PushModal(TSubclassOf<UCommonActivatableWidget> ScreenClass);
+
+    UFUNCTION(BlueprintPure, Category = "Layout")
+    bool IsMenuOpen() const;
+
+protected:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActivatableWidgetStack> GameLayer;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActivatableWidgetStack> MenuLayer;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActivatableWidgetStack> ModalLayer;
+};
+```
+</Code>
+
+<Code file="GameLayoutWidget.cpp" on="Source/MyGame/Private">
+```cpp
+#include "GameLayoutWidget.h"
+#include "Widgets/CommonActivatableWidgetContainer.h"
+#include "CommonActivatableWidget.h"
+
+UCommonActivatableWidget* UGameLayoutWidget::PushMenu(TSubclassOf<UCommonActivatableWidget> ScreenClass)
+{
+    return ScreenClass ? MenuLayer->AddWidget<UCommonActivatableWidget>(ScreenClass) : nullptr;
+}
+
+UCommonActivatableWidget* UGameLayoutWidget::PushModal(TSubclassOf<UCommonActivatableWidget> ScreenClass)
+{
+    return ScreenClass ? ModalLayer->AddWidget<UCommonActivatableWidget>(ScreenClass) : nullptr;
+}
+
+bool UGameLayoutWidget::IsMenuOpen() const
+{
+    return MenuLayer->GetActiveWidget() != nullptr || ModalLayer->GetActiveWidget() != nullptr;
+}
+```
+</Code>
+
+The stack creates each pushed screen, keeps it while it's open, and removes it when it's deactivated. Push the same settings screen class twice and you get two; a screen that should exist only once can be cached, or the stack can be checked first.
+
+## <span class="sec-tag">Step 4</span>Convert the menus
+
+<Steps title="Layout, pause, settings">
+
+1. Build. `WBP_GameLayout` (parent **GameLayoutWidget**): an **Overlay** with three **Common Activatable Widget Stack** children named `GameLayer`, `MenuLayer`, `ModalLayer`, in that order (later children draw on top).
+2. Create it once in your HUD class (lesson 7-1) instead of the HUD widget, add it to the viewport, and push the HUD screen (now derived from **MenuScreenBase** with **Input Mode** Game) onto `GameLayer`.
+3. Make `WBP_PauseScreen` from **MenuScreenBase**, **Input Mode** Menu, **Pause Game** ticked. Use **Common Button Base** buttons (a Blueprint subclass `WBP_Button` with a style), and name the Resume button `FirstFocus`.
+4. In the player controller, `IA_Pause` → if no menu is open, **Push Menu** `WBP_PauseScreen`. Esc or B while it's open is the Back action: it closes the screen through `NativeOnHandleBackAction`.
+5. Settings, save slots and the inventory become MenuScreenBase subclasses too. Pause → Settings pushes Settings on top; Back returns to Pause with focus on the button that opened it.
+6. A "Quit to menu?" confirmation is a modal: **Push Modal** `WBP_Confirm`.
+
+</Steps>
+
+<BP name="WBP_PauseScreen" graph="Event Graph" rows={[
+  ['ev:On Clicked (SettingsButton)', 'fn:Get Owning Player', 'fn:Get HUD → Layout', 'fn:Push Menu|WBP_SettingsScreen'],
+  ['ev:On Clicked (QuitButton)', 'fn:Push Modal|WBP_ConfirmQuit'],
+]} note="Opening a screen is one call. Closing is Back, or <b>Deactivate Widget</b> from a button." />
+
+## <span class="sec-tag">Step 5</span>Gamepad navigation and button prompts
+
+<Steps title="Make it feel native">
+
+1. Play with a gamepad: the D-pad and stick move between buttons. CommonUI and Slate navigate by **geometry** (the nearest widget in that direction). For a grid or a looping list, set **Navigation** rules on widgets (Explicit, Wrap, Stop).
+2. Give `WBP_Button` a **Triggering Input Action** (for example `IA_UI_Confirm`) on special buttons like "Apply": the button then shows the action's icon and can be pressed with that button from anywhere on the screen.
+3. Add a **Common Action Widget** to a footer for "(B) Back": it shows the Back action's icon, switching between Esc, B and ○ as the player changes device.
+4. Unplug the gamepad and move the mouse: the icons switch to keyboard. The **Common Input Subsystem** tracks the current input type; you can listen for changes in C++ (`OnInputMethodChangedNative`).
+
+</Steps>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Back does nothing | No Input Data / Back action, or screen isn't a back handler | Set Common UI Input Data; `bIsBackHandler = true` |
+| Gamepad can't reach buttons | Nothing focused when the screen opened | Return a widget from `NativeGetDesiredFocusTarget` |
+| Mouse stuck to the viewport in menus | Screen's input config is Game | Menu input config, `NoCapture` |
+| Input ignored entirely | Viewport client not CommonGameViewportClient | Set it in General Settings |
+| Wrong icons on a gamepad | Controller data not set for the platform | Add controller data under Platform Input |
+| Game stays paused after closing | Pause set but never cleared | Unpause in `NativeOnDeactivated` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'In an activatable widget stack, which screen receives input?', o:['All of them','Only the top (active) one','The first one pushed','Whichever the mouse is over'], a:1, w:'Pushing deactivates the screen below.'},
+  {q:'What decides the input mode and mouse capture when a screen opens?', o:['Each button','The screen\'s GetDesiredInputConfig','The level Blueprint','The Game Mode'], a:1, w:'CommonUI applies the active screen\'s input config.'},
+  {q:'Why return a widget from NativeGetDesiredFocusTarget?', o:['For animations','So a gamepad user has something focused and can navigate','To save memory','For tooltips'], a:1, w:'Without focus, a gamepad can\'t navigate.'},
+  {q:'What does a Common Action Widget show?', o:['A health bar','The icon for an input action on the current device','A list of saves','The frame rate'], a:1, w:'It updates icons as the input device changes.'},
+  {q:'What must the Game Viewport Client class be?', o:['GameViewportClient','CommonGameViewportClient','UMGViewportClient','Anything'], a:1, w:'CommonUI routes input through its viewport client.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Tabs with bumpers
+
+Give the settings screen tabs (Graphics, Audio, Controls) switched with LB / RB or Q / E.
+
+<details>
+<summary>Show a solution</summary>
+
+Use a **Common Tab List Widget Base** with tab buttons and a **Common Animated Switcher** holding the three pages; link them with **Set Linked Switcher**. Set the tab list's **Next Tab Input Action** and **Previous Tab Input Action** to actions mapped to RB/E and LB/Q. The tab list registers those actions only while its screen is active, so the bumpers don't switch tabs in a menu underneath.
+</details>
+
+### 2. Remember focus
+
+When Settings closes, focus should go back to the Settings button on the pause screen, not Resume.
+
+<details>
+<summary>Show a solution</summary>
+
+CommonUI does this when a screen below is re-activated **if** it can find the previously focused widget. Override `NativeGetDesiredFocusTarget` to return a remembered widget: store `LastFocused` when a button is clicked (or in `NativeOnDeactivated`, read which child has user focus), and return it if valid, else `FirstFocus`. Lyra's menus do exactly this.
+</details>
+
+### 3. Hold to confirm
+
+"Quit to desktop" should need a one-second hold of the confirm button, with a filling ring.
+
+<details>
+<summary>Show a solution</summary>
+
+In `WBP_Button`, set the **Triggering Input Action** with a **Hold** trigger on the Enhanced Input action (lesson 1-6) for 1 second. Recent CommonUI versions also let a Common button require a hold (look for the hold settings in the button's Details), and you can drive a radial material's parameter from the hold's progress to draw the filling ring. Pressing without holding then does nothing, which prevents quitting by accident on a gamepad.
+</details>

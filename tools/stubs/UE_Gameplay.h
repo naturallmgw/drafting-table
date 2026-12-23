@@ -41,7 +41,10 @@ public:
     void ClearAllMappings(); bool HasMappingContext(const UInputMappingContext* C) const;
     class UEnhancedInputUserSettings* GetUserSettings() const;
 };
-class UEnhancedInputUserSettings : public UObject { public: void ApplySettings(); void SaveSettings(); };
+enum class EPlayerMappableKeySlot : uint8 { First, Second, Third, Fourth, Fifth, Sixth, Seventh, Unspecified };
+struct FMapPlayerKeyArgs { FName MappingName; EPlayerMappableKeySlot Slot = EPlayerMappableKeySlot::First; FKey NewKey; FString ProfileIdString; bool bCreateMatchingSlotIfNeeded = true; bool bDeferOnSettingsChangedBroadcast = false; };
+struct FGameplayTagContainer;
+class UEnhancedInputUserSettings : public UObject { public: void ApplySettings(); void SaveSettings(); void AsyncSaveSettings(); void MapPlayerKey(const FMapPlayerKeyArgs& Args, FGameplayTagContainer& FailureReason); void UnMapPlayerKey(const FMapPlayerKeyArgs& Args, FGameplayTagContainer& FailureReason); void ResetAllPlayerKeysInRow(const FMapPlayerKeyArgs& Args, FGameplayTagContainer& FailureReason); };
 
 // ---------- pawns, controllers and characters ----------
 class UPawnMovementComponent;
@@ -134,7 +137,7 @@ class AGameMode : public AGameModeBase { public: virtual void HandleMatchHasStar
 struct FUniqueNetIdRepl { bool IsValid() const; FString ToString() const; };
 class ASpectatorPawn : public APawn {};
 class ADefaultPawn : public APawn {};
-class AHUD : public AActor { public: virtual void DrawHUD(); class UCanvas* Canvas = nullptr; void DrawText(const FString& T, FLinearColor C, float X, float Y, class UFont* F = nullptr, float Scale = 1.f, bool bScalePos = false); void DrawRect(FLinearColor C, float X, float Y, float W, float H); void DrawLine(float X1, float Y1, float X2, float Y2, FLinearColor C, float Thick = 0); APlayerController* GetOwningPlayerController() const; };
+class AHUD : public AActor { public: virtual void DrawHUD(); class UCanvas* Canvas = nullptr; void DrawText(const FString& T, FLinearColor C, float X, float Y, class UFont* F = nullptr, float Scale = 1.f, bool bScalePos = false); void DrawRect(FLinearColor C, float X, float Y, float W, float H); void DrawLine(float X1, float Y1, float X2, float Y2, FLinearColor C, float Thick = 0); APlayerController* GetOwningPlayerController() const; APawn* GetOwningPawn() const; };
 class UCanvas : public UObject { public: float ClipX = 0, ClipY = 0; };
 class UFont : public UObject {};
 

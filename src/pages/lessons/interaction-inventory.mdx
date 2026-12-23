@@ -162,6 +162,10 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Inventory")
     bool DropSlot(int32 SlotIndex);
 
+    // Move a stack to another slot: merges if it's the same item, swaps otherwise. Used by drag and drop (lesson 7-3).
+    UFUNCTION(BlueprintCallable, Category = "Inventory")
+    bool MoveSlot(int32 From, int32 To);
+
     UFUNCTION(BlueprintPure, Category = "Inventory")
     const TArray<FItemStack>& GetSlots() const { return Slots; }
 
@@ -296,6 +300,33 @@ bool UInventoryComponent::UseSlot(int32 SlotIndex)
     }
     Health->Heal(S.Item->HealAmount);
     if (--S.Count == 0) S.Item = nullptr;
+    OnInventoryChanged.Broadcast();
+    return true;
+}
+
+bool UInventoryComponent::MoveSlot(int32 From, int32 To)
+{
+    if (From == To || !Slots.IsValidIndex(From) || !Slots.IsValidIndex(To) || Slots[From].IsEmpty())
+    {
+        return false;
+    }
+    FItemStack& Src = Slots[From];
+    FItemStack& Dst = Slots[To];
+    if (!Dst.IsEmpty() && Dst.Item == Src.Item)
+    {
+        // Same item: top up the target, keep any leftover in the source.
+        const int32 Moved = FMath::Min(Src.Count, Dst.Item->MaxStack - Dst.Count);
+        Dst.Count += Moved;
+        Src.Count -= Moved;
+        if (Src.Count <= 0)
+        {
+            Src = FItemStack();
+        }
+    }
+    else
+    {
+        Swap(Src, Dst);
+    }
     OnInventoryChanged.Broadcast();
     return true;
 }

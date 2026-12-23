@@ -1,0 +1,576 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Main menu, pause menu, save slots and settings"
+sheet: u
+module: u2
+meta: about 3 hours · after lessons 7-1 and 4-8 · 5 C++ files · 5-question quiz · 3 exercises
+lede: "Every game needs the same handful of screens: a main menu, a pause menu, a place to pick a save slot, and settings that are still there next time. You'll build them all: switch input modes and the mouse cursor correctly, pause the game, list and load save slots from lesson 4-8, and store graphics, volume, mouse sensitivity, invert Y, head bob and rebound keys so they apply the moment they change and survive a restart."
+video: d_YLd1vna_M
+videoNote: "A main menu and a pause menu built step by step in UMG. The second video covers graphics and audio settings. This lesson adds C++ behind them, save slots, sensitivity and key rebinding."
+more:
+  - 6m4IsJPEmLM
+buildsOn:
+  - save-games
+next:
+  href: lessons/inventory-ui/
+  label: "Next: inventory UI and drag and drop"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>Three input modes, two kinds of saved data
+
+<Fig name="u2-menus" wide caption="The main menu takes <b>UI-only</b> input with the cursor on; gameplay is <b>game-only</b>; the pause menu is <b>game and UI</b> with the game paused. Settings split in two: graphics live in <b>Game User Settings</b> (an .ini file per machine); everything else (volume, sensitivity, head bob) goes in a small settings save, separate from the story save slots." />
+
+| Setting | Stored in | Applied by |
+|---|---|---|
+| Resolution, window mode, quality | `UGameUserSettings` → `GameUserSettings.ini` | `ApplySettings` |
+| Volumes | Settings save | Sound Mix class overrides |
+| Mouse sensitivity, invert Y | Settings save | The character reads them on change |
+| Head bob | Settings save | First-person camera (lesson 4-3) |
+| Key bindings | Enhanced Input user settings | `MapPlayerKey`, then `SaveSettings` |
+| Story progress | Save slots (lesson 4-8) | `USaveSubsystem` |
+
+<Callout kind="unity" title="Coming from Unity?">
+`PlayerPrefs` and `Screen.SetResolution` / `QualitySettings` map to a settings save plus `UGameUserSettings`. `Time.timeScale = 0` for pausing becomes `SetGamePaused`, which also stops physics and lets UI keep ticking.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>A settings save and a subsystem that applies it
+
+<Code file="PlayerSettingsSave.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/SaveGame.h"
+#include "PlayerSettingsSave.generated.h"
+
+// Player preferences. Separate from story saves: deleting a save slot never resets your volume.
+UCLASS()
+class MYGAME_API UPlayerSettingsSave : public USaveGame
+{
+    GENERATED_BODY()
+
+public:
+    UPROPERTY() float MasterVolume = 1.f;
+    UPROPERTY() float MusicVolume = 0.8f;
+    UPROPERTY() float EffectsVolume = 1.f;
+    UPROPERTY() float MouseSensitivity = 1.f;
+    UPROPERTY() bool bInvertY = false;
+    UPROPERTY() bool bHeadBob = true;
+};
+```
+</Code>
+
+<Code file="SettingsSubsystem.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DeveloperSettings.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "SettingsSubsystem.generated.h"
+
+class USoundMix;
+class USoundClass;
+class UPlayerSettingsSave;
+class APlayerController;
+
+// Project Settings > Game > Audio Settings (Game): which assets the volume sliders drive.
+UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Audio Settings (Game)"))
+class MYGAME_API UGameAudioSettings : public UDeveloperSettings
+{
+    GENERATED_BODY()
+
+public:
+    UPROPERTY(Config, EditAnywhere, Category = "Audio") TSoftObjectPtr<USoundMix> SettingsMix;
+    UPROPERTY(Config, EditAnywhere, Category = "Audio") TSoftObjectPtr<USoundClass> MasterClass;
+    UPROPERTY(Config, EditAnywhere, Category = "Audio") TSoftObjectPtr<USoundClass> MusicClass;
+    UPROPERTY(Config, EditAnywhere, Category = "Audio") TSoftObjectPtr<USoundClass> EffectsClass;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnPlayerSettingsChanged);
+
+UCLASS()
+class MYGAME_API USettingsSubsystem : public UGameInstanceSubsystem
+{
+    GENERATED_BODY()
+
+public:
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+
+    // ---- player settings (saved in our own slot) ----
+    UFUNCTION(BlueprintPure, Category = "Settings") float GetMasterVolume() const;
+    UFUNCTION(BlueprintPure, Category = "Settings") float GetMusicVolume() const;
+    UFUNCTION(BlueprintPure, Category = "Settings") float GetEffectsVolume() const;
+    UFUNCTION(BlueprintPure, Category = "Settings") float GetMouseSensitivity() const;
+    UFUNCTION(BlueprintPure, Category = "Settings") bool GetInvertY() const;
+    UFUNCTION(BlueprintPure, Category = "Settings") bool GetHeadBob() const;
+
+    UFUNCTION(BlueprintCallable, Category = "Settings") void SetVolumes(float Master, float Music, float Effects);
+    UFUNCTION(BlueprintCallable, Category = "Settings") void SetMouse(float Sensitivity, bool bInvertY);
+    UFUNCTION(BlueprintCallable, Category = "Settings") void SetHeadBob(bool bEnabled);
+
+    // ---- graphics (Game User Settings) ----
+    UFUNCTION(BlueprintCallable, Category = "Settings") void SetGraphics(FIntPoint Resolution, bool bFullscreen, int32 Quality);
+
+    // ---- keys (Enhanced Input user settings) ----
+    // MappingName is the Player Mappable Key name set on the Input Action (lesson 1-6).
+    UFUNCTION(BlueprintCallable, Category = "Settings") bool RebindKey(APlayerController* PC, FName MappingName, FKey NewKey);
+
+    UFUNCTION(BlueprintCallable, Category = "Settings") void SaveSettings();
+
+    UPROPERTY(BlueprintAssignable, Category = "Settings") FOnPlayerSettingsChanged OnSettingsChanged;
+
+private:
+    void ApplyAudio() const;
+
+    UPROPERTY() TObjectPtr<UPlayerSettingsSave> Data;
+    static constexpr const TCHAR* SlotName = TEXT("PlayerSettings");
+};
+```
+</Code>
+
+<Code file="SettingsSubsystem.cpp" on="Source/MyGame/Private">
+```cpp
+#include "SettingsSubsystem.h"
+#include "PlayerSettingsSave.h"
+#include "GameFramework/GameUserSettings.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundMix.h"
+#include "Sound/SoundClass.h"
+#include "EnhancedInputSubsystems.h"
+#include "UserSettings/EnhancedInputUserSettings.h"
+#include "GameplayTagContainer.h"
+#include "Engine/LocalPlayer.h"
+
+void USettingsSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+    Super::Initialize(Collection);
+    if (UGameplayStatics::DoesSaveGameExist(SlotName, 0))
+    {
+        Data = Cast<UPlayerSettingsSave>(UGameplayStatics::LoadGameFromSlot(SlotName, 0));
+    }
+    if (!Data)
+    {
+        Data = Cast<UPlayerSettingsSave>(UGameplayStatics::CreateSaveGameObject(UPlayerSettingsSave::StaticClass()));
+    }
+    // Audio is applied once a world exists; menus call ApplyAudio again via SetVolumes.
+}
+
+float USettingsSubsystem::GetMasterVolume() const { return Data->MasterVolume; }
+float USettingsSubsystem::GetMusicVolume() const { return Data->MusicVolume; }
+float USettingsSubsystem::GetEffectsVolume() const { return Data->EffectsVolume; }
+float USettingsSubsystem::GetMouseSensitivity() const { return Data->MouseSensitivity; }
+bool USettingsSubsystem::GetInvertY() const { return Data->bInvertY; }
+bool USettingsSubsystem::GetHeadBob() const { return Data->bHeadBob; }
+
+void USettingsSubsystem::SetVolumes(float Master, float Music, float Effects)
+{
+    Data->MasterVolume = FMath::Clamp(Master, 0.f, 1.f);
+    Data->MusicVolume = FMath::Clamp(Music, 0.f, 1.f);
+    Data->EffectsVolume = FMath::Clamp(Effects, 0.f, 1.f);
+    ApplyAudio();
+    OnSettingsChanged.Broadcast();
+}
+
+void USettingsSubsystem::ApplyAudio() const
+{
+    const UGameAudioSettings* Audio = GetDefault<UGameAudioSettings>();
+    USoundMix* Mix = Audio->SettingsMix.LoadSynchronous();
+    if (!Mix)
+    {
+        return;
+    }
+    // Override each class's volume in our mix (fade 0.1 s), then make sure the mix is active.
+    auto Set = [this, Mix](const TSoftObjectPtr<USoundClass>& Class, float Volume)
+    {
+        if (USoundClass* C = Class.LoadSynchronous())
+        {
+            UGameplayStatics::SetSoundMixClassOverride(this, Mix, C, Volume, 1.f, 0.1f, true);
+        }
+    };
+    Set(Audio->MasterClass, Data->MasterVolume);
+    Set(Audio->MusicClass, Data->MusicVolume);
+    Set(Audio->EffectsClass, Data->EffectsVolume);
+    UGameplayStatics::PushSoundMixModifier(this, Mix);
+}
+
+void USettingsSubsystem::SetMouse(float Sensitivity, bool bInvertY)
+{
+    Data->MouseSensitivity = FMath::Clamp(Sensitivity, 0.1f, 5.f);
+    Data->bInvertY = bInvertY;
+    OnSettingsChanged.Broadcast();
+}
+
+void USettingsSubsystem::SetHeadBob(bool bEnabled)
+{
+    Data->bHeadBob = bEnabled;
+    OnSettingsChanged.Broadcast();
+}
+
+void USettingsSubsystem::SetGraphics(FIntPoint Resolution, bool bFullscreen, int32 Quality)
+{
+    UGameUserSettings* GUS = UGameUserSettings::GetGameUserSettings();
+    GUS->SetScreenResolution(Resolution);
+    GUS->SetFullscreenMode(bFullscreen ? EWindowMode::WindowedFullscreen : EWindowMode::Windowed);
+    GUS->SetOverallScalabilityLevel(FMath::Clamp(Quality, 0, 3));   // Low, Medium, High, Epic
+    GUS->ApplySettings(false);
+    GUS->SaveSettings();   // writes GameUserSettings.ini
+}
+
+bool USettingsSubsystem::RebindKey(APlayerController* PC, FName MappingName, FKey NewKey)
+{
+    const ULocalPlayer* LP = PC ? PC->GetLocalPlayer() : nullptr;
+    UEnhancedInputLocalPlayerSubsystem* Input = LP ? LP->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>() : nullptr;
+    UEnhancedInputUserSettings* UserSettings = Input ? Input->GetUserSettings() : nullptr;
+    if (!UserSettings)
+    {
+        return false;   // "Enable User Settings" is off in Project Settings > Enhanced Input
+    }
+    FMapPlayerKeyArgs Args;
+    Args.MappingName = MappingName;
+    Args.Slot = EPlayerMappableKeySlot::First;
+    Args.NewKey = NewKey;
+
+    FGameplayTagContainer Failure;
+    UserSettings->MapPlayerKey(Args, Failure);
+    if (!Failure.IsEmpty())
+    {
+        return false;
+    }
+    UserSettings->SaveSettings();
+    return true;
+}
+
+void USettingsSubsystem::SaveSettings()
+{
+    UGameplayStatics::SaveGameToSlot(Data, SlotName, 0);
+}
+```
+</Code>
+
+The character from lesson 4-3 subscribes once, and applies the values whenever they change:
+
+<Code file="Using the settings in the character" on="additions to lesson 4-3's AFPSCharacter" check="skip">
+```cpp
+// BeginPlay:
+if (USettingsSubsystem* Settings = GetGameInstance()->GetSubsystem<USettingsSubsystem>())
+{
+    Settings->OnSettingsChanged.AddDynamic(this, &AFPSCharacter::ApplySettings);
+    ApplySettings();
+}
+
+// A UFUNCTION():
+void AFPSCharacter::ApplySettings()
+{
+    const USettingsSubsystem* Settings = GetGameInstance()->GetSubsystem<USettingsSubsystem>();
+    LookSensitivity = Settings->GetMouseSensitivity();
+    bInvertY = Settings->GetInvertY();
+    bHeadBobEnabled = Settings->GetHeadBob();
+}
+
+// Look(): multiply input by LookSensitivity, and flip pitch if bInvertY.
+AddControllerPitchInput((bInvertY ? -1.f : 1.f) * LookAxis.Y * LookSensitivity);
+```
+</Code>
+
+## <span class="sec-tag">Step 2</span>Pause menu and save slots in C++
+
+<Code file="MenuWidgets.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Blueprint/UserWidget.h"
+#include "MenuWidgets.generated.h"
+
+class UButton;
+class UTextBlock;
+class UVerticalBox;
+
+// Esc during play: pauses, shows the cursor, and closes again with Resume or Esc.
+UCLASS(Abstract)
+class MYGAME_API UPauseMenuWidget : public UUserWidget
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(BlueprintCallable, Category = "Menu") void Open();
+    UFUNCTION(BlueprintCallable, Category = "Menu") void Close();
+
+protected:
+    virtual void NativeOnInitialized() override;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UButton> ResumeButton;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UButton> QuitToMenuButton;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Menu") FName MainMenuLevel = "L_MainMenu";
+
+private:
+    UFUNCTION() void HandleQuitToMenu();
+};
+
+class USaveSlotsWidget;
+
+// One row in the slot list: "Slot 2 — Harbour, 01:42:10" with Save / Load.
+UCLASS(Abstract)
+class MYGAME_API USaveSlotEntry : public UUserWidget
+{
+    GENERATED_BODY()
+
+public:
+    void Setup(USaveSlotsWidget* InOwner, int32 InSlot, const FString& Description, bool bExists, bool bAllowSave);
+
+protected:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> Label;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UButton> LoadButton;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UButton> SaveButton;
+
+private:
+    UFUNCTION() void HandleLoad();
+    UFUNCTION() void HandleSave();
+
+    TWeakObjectPtr<USaveSlotsWidget> Owner;
+    int32 Slot = 0;
+};
+
+// The list of save slots, used by both the main menu (load only) and the pause menu (save and load).
+UCLASS(Abstract)
+class MYGAME_API USaveSlotsWidget : public UUserWidget
+{
+    GENERATED_BODY()
+
+public:
+    UFUNCTION(BlueprintCallable, Category = "Save") void Refresh();
+    void LoadSlot(int32 Slot);
+    void SaveSlot(int32 Slot);
+
+protected:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UVerticalBox> SlotList;
+    UPROPERTY(EditDefaultsOnly, Category = "Save") TSubclassOf<USaveSlotEntry> EntryClass;
+    UPROPERTY(EditAnywhere, Category = "Save") int32 NumSlots = 3;
+    UPROPERTY(EditAnywhere, Category = "Save") bool bAllowSave = true;
+    // Level to open after loading (the save stores which level, if you have several).
+    UPROPERTY(EditAnywhere, Category = "Save") FName GameLevel = "L_Game";
+};
+```
+</Code>
+
+<Code file="MenuWidgets.cpp" on="Source/MyGame/Private">
+```cpp
+#include "MenuWidgets.h"
+#include "SaveSubsystem.h"
+#include "Components/Button.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "Kismet/GameplayStatics.h"
+#include "GameFramework/PlayerController.h"
+
+// ---------------- Pause menu ----------------
+
+void UPauseMenuWidget::NativeOnInitialized()
+{
+    Super::NativeOnInitialized();
+    ResumeButton->OnClicked.AddDynamic(this, &UPauseMenuWidget::Close);
+    QuitToMenuButton->OnClicked.AddDynamic(this, &UPauseMenuWidget::HandleQuitToMenu);
+}
+
+void UPauseMenuWidget::Open()
+{
+    APlayerController* PC = GetOwningPlayer();
+    if (!PC)
+    {
+        return;
+    }
+    AddToViewport(10);   // above the HUD
+    UGameplayStatics::SetGamePaused(this, true);
+
+    FInputModeGameAndUI Mode;          // UI gets clicks; Esc still reaches the game to close
+    Mode.SetWidgetToFocus(TakeWidget());
+    Mode.SetHideCursorDuringCapture(false);
+    PC->SetInputMode(Mode);
+    PC->bShowMouseCursor = true;
+}
+
+void UPauseMenuWidget::Close()
+{
+    if (APlayerController* PC = GetOwningPlayer())
+    {
+        PC->SetInputMode(FInputModeGameOnly());
+        PC->bShowMouseCursor = false;
+    }
+    UGameplayStatics::SetGamePaused(this, false);
+    RemoveFromParent();
+}
+
+void UPauseMenuWidget::HandleQuitToMenu()
+{
+    UGameplayStatics::SetGamePaused(this, false);
+    UGameplayStatics::OpenLevel(this, MainMenuLevel);
+}
+
+// ---------------- Save slots ----------------
+
+void USaveSlotEntry::Setup(USaveSlotsWidget* InOwner, int32 InSlot, const FString& Description, bool bExists, bool bAllowSave)
+{
+    Owner = InOwner;
+    Slot = InSlot;
+    Label->SetText(FText::FromString(bExists ? Description : FString::Printf(TEXT("Slot %d  (empty)"), InSlot + 1)));
+    LoadButton->SetIsEnabled(bExists);
+    SaveButton->SetVisibility(bAllowSave ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    LoadButton->OnClicked.AddUniqueDynamic(this, &USaveSlotEntry::HandleLoad);
+    SaveButton->OnClicked.AddUniqueDynamic(this, &USaveSlotEntry::HandleSave);
+}
+
+void USaveSlotEntry::HandleLoad()
+{
+    if (USaveSlotsWidget* O = Owner.Get()) { O->LoadSlot(Slot); }
+}
+
+void USaveSlotEntry::HandleSave()
+{
+    if (USaveSlotsWidget* O = Owner.Get()) { O->SaveSlot(Slot); }
+}
+
+void USaveSlotsWidget::Refresh()
+{
+    const USaveSubsystem* Saves = GetGameInstance()->GetSubsystem<USaveSubsystem>();
+    if (!Saves || !EntryClass)
+    {
+        return;
+    }
+    SlotList->ClearChildren();
+    for (int32 Slot = 0; Slot < NumSlots; ++Slot)
+    {
+        USaveSlotEntry* Entry = CreateWidget<USaveSlotEntry>(this, EntryClass);
+        const bool bExists = Saves->SlotExists(Slot);
+        Entry->Setup(this, Slot, bExists ? Saves->DescribeSlot(Slot) : FString(), bExists, bAllowSave);
+        SlotList->AddChild(Entry);
+    }
+}
+
+void USaveSlotsWidget::LoadSlot(int32 Slot)
+{
+    USaveSubsystem* Saves = GetGameInstance()->GetSubsystem<USaveSubsystem>();
+    if (Saves && Saves->LoadFromSlot(Slot))
+    {
+        UGameplayStatics::SetGamePaused(this, false);
+        // The subsystem keeps the loaded data; the player restores from it on spawn (lesson 4-8).
+        UGameplayStatics::OpenLevel(this, GameLevel);
+    }
+}
+
+void USaveSlotsWidget::SaveSlot(int32 Slot)
+{
+    if (USaveSubsystem* Saves = GetGameInstance()->GetSubsystem<USaveSubsystem>())
+    {
+        Saves->SaveToSlot(Slot);
+        Refresh();   // show the new description and time
+    }
+}
+```
+</Code>
+
+Add `"UMG"`, `"Slate"`, `"SlateCore"`, `"EnhancedInput"`, `"GameplayTags"` and `"DeveloperSettings"` to `Build.cs`.
+
+<Callout kind="warn" title="Paused means paused">
+`SetGamePaused` stops actors and timers, but widgets keep ticking and buttons keep working. Anything in the pause menu that uses **timers** or **Delay** nodes won't run while paused; widget animations still play. An actor that must keep running (a menu camera) can set **Tick Even When Paused**.
+</Callout>
+
+## <span class="sec-tag">Step 3</span>Wire the screens
+
+<Steps title="Main menu level">
+
+1. New level `L_MainMenu` (an empty level with a nice backdrop). Its **World Settings > Game Mode Override**: a `BP_MenuGameMode` whose default pawn is none and HUD is none.
+2. `WBP_MainMenu`: buttons **New Game**, **Load**, **Settings**, **Quit**. In the Level Blueprint's BeginPlay: **Create Widget** → **Add to Viewport** → **Set Input Mode UI Only** (focus the widget) → **Show Mouse Cursor** true.
+3. **New Game**: call **New Game** on the Save subsystem, then **Open Level** `L_Game`. **Load**: show a `WBP_SaveSlots` with **Allow Save** off. **Quit**: **Quit Game**.
+4. `WBP_PauseMenu` (parent **PauseMenuWidget**): buttons named `ResumeButton` and `QuitToMenuButton`, plus **Save / Load** (opens `WBP_SaveSlots` with Allow Save on) and **Settings**.
+5. In your player controller, bind an `IA_Pause` action (Esc / Start) with **Trigger When Paused** ticked on the action: if the pause menu is open, **Close** it, else **Open** it.
+6. **Project Settings > Maps & Modes**: **Game Default Map** `L_MainMenu`.
+
+</Steps>
+
+<Steps title="Settings screen (WBP_Settings)">
+
+1. **Resolution** combo box: fill it from **Get Supported Fullscreen Resolutions** in the widget's construct; **Window mode** check box; **Quality** combo with Low, Medium, High, Epic.
+2. Three **sliders** (0–1) for Master, Music, Effects; set their starting values from the subsystem's getters.
+3. **Sensitivity** slider (0.1–5) and **Invert Y** check box → **Set Mouse**; **Head bob** check box → **Set Head Bob** (motion-sick players will thank you).
+4. **Key bindings**: for each rebindable action, an **Input Key Selector** widget. On **On Key Selected**, call **Rebind Key** with the mapping name (`Move_Forward`, `Jump`, `Fire`) and the key; if it fails, show a message.
+5. **Apply** calls **Set Graphics** with the chosen values; **Back** calls **Save Settings** and closes.
+6. Volume and sensitivity apply live while sliding; resolution applies on **Apply** (a resolution change can flicker the screen, so don't do it per slider tick).
+
+</Steps>
+
+<BP name="WBP_Settings" graph="Event Graph" rows={[
+  ['ev:On Value Changed (MusicSlider)|Value', 'fn:Get Game Instance Subsystem|Settings Subsystem', 'fn:Set Volumes|Master: MasterSlider value|Music: Value|Effects: EffectsSlider value'],
+  ['ev:On Key Selected (JumpKeySelector)|Selected Key', 'fn:Rebind Key|PC: Get Owning Player|Mapping Name: Jump|New Key', 'fn:Branch', 'fn:Set Text|Error: That key is already used'],
+]} note="The subsystem does the work; the widget only reads and writes values. The same subsystem serves the main menu and the pause menu." />
+
+<Steps title="Sound classes for the sliders">
+
+1. Create **Sound Classes** `SC_Master`, `SC_Music` (child of Master) and `SC_Effects` (child of Master). Set each sound's or Sound Cue's **Class**.
+2. Create a **Sound Class Mix** (Sound Mix) `SM_Settings`.
+3. **Project Settings > Game > Audio Settings (Game)**: set the mix and the three classes.
+4. Because Music and Effects are children of Master, turning Master down lowers both.
+
+</Steps>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Can't click menu buttons | Input mode game only, cursor hidden | UI only / Game and UI; show the cursor |
+| Esc doesn't close the pause menu | Input ignored while paused | Tick **Trigger When Paused** on `IA_Pause` |
+| Game still runs behind the pause menu | Not paused | `SetGamePaused(true)` |
+| Resolution resets each launch | Not saved | `SaveSettings` on Game User Settings |
+| Volume slider does nothing | Sounds not in the sound class, or mix not pushed | Assign classes; push the mix |
+| Rebinding does nothing | User settings disabled, or the action has no mappable name | Enable User Settings; name the mappings (lesson 1-6) |
+| Settings lost when a save slot is deleted | Stored in the story save | Keep settings in their own slot |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Which input mode suits a pause menu where Esc should still close it?', o:['Game only','UI only','Game and UI','None'], a:2, w:'Game and UI lets widgets get clicks while the game still receives Esc.'},
+  {q:'Where should resolution and quality be stored?', o:['In the story save slot','In Game User Settings (GameUserSettings.ini)','In the level','In a data table'], a:1, w:'They belong to the machine and are handled by UGameUserSettings.'},
+  {q:'Why keep settings in a separate save from story progress?', o:['Smaller files','Deleting or loading a story slot shouldn\'t change your volume or sensitivity','Required by Unreal','For cloud saves'], a:1, w:'They have different lifetimes.'},
+  {q:'A Delay node in the pause menu never finishes. Why?', o:['A bug in Delay','Timers and latent actions stop while the game is paused','The widget is hidden','The mix isn\'t pushed'], a:1, w:'Pausing stops world timers.'},
+  {q:'How do the volume sliders change loudness?', o:['They edit each sound asset','Sound Mix overrides on Sound Classes','They change the master fader in Windows','They pause audio'], a:1, w:'Class overrides in a pushed mix scale volume by class.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Confirm before keeping a resolution
+
+After applying a new resolution, show "Keep these settings? Reverting in 10 s" and revert if the player doesn't confirm.
+
+<details>
+<summary>Show a solution</summary>
+
+Before applying, remember the old resolution, window mode and quality. Apply, then show a small dialog with a countdown. The game isn't paused in the settings screen from the main menu, but it may be from the pause menu, so use the widget's `NativeTick` to count down rather than a world timer. **Keep** calls `SaveSettings`; timeout or **Revert** re-applies the old values with `ApplySettings(false)`. `UGameUserSettings` also has `ConfirmVideoMode` / `RevertVideoMode` for exactly this.
+</details>
+
+### 2. Auto-detect quality
+
+On first launch, pick a quality level for the player's hardware.
+
+<details>
+<summary>Show a solution</summary>
+
+In the settings subsystem's `Initialize`, if no `GameUserSettings.ini` values were saved yet (for example a `bHasRunBenchmark` flag in the settings save is false), call `GUS->RunHardwareBenchmark()` then `GUS->ApplyHardwareBenchmarkResults()`, save, and set the flag. The benchmark takes a moment; run it in the main menu, not mid-game, and let the player change the result.
+</details>
+
+### 3. Gamepad sensitivity
+
+Mouse and gamepad need different sensitivities. Add a second slider and use the right one.
+
+<details>
+<summary>Show a solution</summary>
+
+Store `GamepadSensitivity` beside `MouseSensitivity`. In the character, give mouse look and stick look separate Input Actions (`IA_LookMouse`, `IA_LookStick`, common in shipped games because sticks also need dead zones and acceleration), each multiplying by its own value. Alternatively, keep one action and check which device sent the last input through the CommonUI input subsystem (lesson 7-4). Gamepad look is usually per second (`Value * Sensitivity * DeltaSeconds * 100`), mouse look per pixel.
+</details>

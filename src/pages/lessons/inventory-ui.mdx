@@ -1,0 +1,368 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Inventory UI: a grid with drag and drop"
+sheet: u
+module: u3
+meta: about 2½ hours · after lessons 4-7 and 7-1 · 4 C++ files · 5-question quiz · 3 exercises
+lede: "Lesson 4-7 built an inventory component; now the player gets to see it. You'll make a grid of slot widgets that shows each stack's icon and count, a tooltip with the item's name and description, right-click to use, drag a stack onto another slot to move, merge or swap, and drag it out of the window to drop it in the world. The UI never owns items: it asks the component, and redraws when the component says something changed."
+video: A8nSGK0mXBM
+videoNote: "The first part of a drag-and-drop inventory in UMG. This lesson writes the drag and drop in C++ on top of the inventory component from lesson 4-7."
+buildsOn:
+  - interaction-inventory
+next:
+  href: lessons/common-ui/
+  label: "Next: CommonUI and gamepad navigation"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import BP from '../../components/BP.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>The UI is a view
+
+<Fig name="u3-inventory" wide caption="The <b>inventory component</b> holds the stacks and broadcasts <b>OnInventoryChanged</b>. The grid widget rebuilds its slots when it hears that. Dragging creates a <b>drag-drop operation</b> carrying the source slot index; dropping it on another slot asks the component to move or swap. The component changes, broadcasts, and the grid redraws." />
+
+| Piece | Job |
+|---|---|
+| **Uniform Grid Panel** | Lays children in equal cells by row and column |
+| **Slot widget** | Shows one stack; handles mouse down, drag detection and drop |
+| **Drag Drop Operation** | An object created when a drag starts; carries a payload and a visual |
+| **Tooltip** | Any widget or text shown on hover (`SetToolTipText`) |
+| **Tile View** (alternative) | A virtualised grid for hundreds of items; makes widgets only for visible rows |
+
+<Callout kind="core" title="Why not store items in the widgets?">
+If the widgets held the items, closing the inventory would lose them, saving would need to read UI, and multiplayer (where the server owns the inventory) would be impossible. Keep data in the component, let the UI ask for changes and redraw. It's the same rule as the HUD in 7-1.
+</Callout>
+
+## <span class="sec-tag">Step 1</span>The slot widget and its drag operation
+
+<Code file="InventorySlotWidget.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Blueprint/UserWidget.h"
+#include "Blueprint/DragDropOperation.h"
+#include "InventoryComponent.h"
+#include "InventorySlotWidget.generated.h"
+
+class UImage;
+class UTextBlock;
+class UBorder;
+
+// What travels with the cursor while dragging.
+UCLASS()
+class MYGAME_API UInventoryDragOperation : public UDragDropOperation
+{
+    GENERATED_BODY()
+
+public:
+    int32 FromSlot = INDEX_NONE;
+    TWeakObjectPtr<UInventoryComponent> Inventory;
+};
+
+UCLASS(Abstract)
+class MYGAME_API UInventorySlotWidget : public UUserWidget
+{
+    GENERATED_BODY()
+
+public:
+    void Setup(UInventoryComponent* InInventory, int32 InIndex, const FItemStack& Stack);
+
+protected:
+    virtual FReply NativeOnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& MouseEvent) override;
+    virtual void NativeOnDragDetected(const FGeometry& Geometry, const FPointerEvent& MouseEvent, UDragDropOperation*& OutOperation) override;
+    virtual bool NativeOnDrop(const FGeometry& Geometry, const FDragDropEvent& DragDropEvent, UDragDropOperation* Operation) override;
+    virtual void NativeOnDragEnter(const FGeometry& Geometry, const FDragDropEvent& DragDropEvent, UDragDropOperation* Operation) override;
+    virtual void NativeOnDragLeave(const FDragDropEvent& DragDropEvent, UDragDropOperation* Operation) override;
+    virtual void NativeOnDragCancelled(const FDragDropEvent& DragDropEvent, UDragDropOperation* Operation) override;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UBorder> Frame;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Icon;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> CountText;
+
+    // A small widget class to draw under the cursor while dragging (usually just an icon).
+    UPROPERTY(EditDefaultsOnly, Category = "Inventory") TSubclassOf<UUserWidget> DragVisualClass;
+
+    UPROPERTY(EditDefaultsOnly, Category = "Inventory") FLinearColor NormalColor = FLinearColor(0.f, 0.f, 0.f, 0.5f);
+    UPROPERTY(EditDefaultsOnly, Category = "Inventory") FLinearColor HoverColor = FLinearColor(0.2f, 0.5f, 1.f, 0.6f);
+
+private:
+    TWeakObjectPtr<UInventoryComponent> Inventory;
+    int32 Index = INDEX_NONE;
+    bool bHasItem = false;
+};
+```
+</Code>
+
+<Code file="InventorySlotWidget.cpp" on="Source/MyGame/Private">
+```cpp
+#include "InventorySlotWidget.h"
+#include "ItemData.h"
+#include "Components/Image.h"
+#include "Components/TextBlock.h"
+#include "Components/Border.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
+#include "Engine/Texture2D.h"
+#include "InputCoreTypes.h"
+
+void UInventorySlotWidget::Setup(UInventoryComponent* InInventory, int32 InIndex, const FItemStack& Stack)
+{
+    Inventory = InInventory;
+    Index = InIndex;
+    bHasItem = !Stack.IsEmpty();
+    Frame->SetBrushColor(NormalColor);
+
+    if (!bHasItem)
+    {
+        Icon->SetVisibility(ESlateVisibility::Hidden);
+        CountText->SetVisibility(ESlateVisibility::Collapsed);
+        SetToolTipText(FText::GetEmpty());
+        return;
+    }
+    // Icons are soft references so they don't all load with the game; a small icon loads fast.
+    Icon->SetBrushFromTexture(Stack.Item->Icon.LoadSynchronous());
+    Icon->SetVisibility(ESlateVisibility::HitTestInvisible);
+    CountText->SetText(FText::AsNumber(Stack.Count));
+    CountText->SetVisibility(Stack.Count > 1 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    SetToolTipText(FText::Format(NSLOCTEXT("Inventory", "Tip", "{0}\n{1}"), Stack.Item->DisplayName, Stack.Item->Description));
+}
+
+FReply UInventorySlotWidget::NativeOnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& MouseEvent)
+{
+    if (!bHasItem)
+    {
+        return FReply::Unhandled();
+    }
+    if (MouseEvent.GetEffectingButton() == EKeys::RightMouseButton)
+    {
+        if (UInventoryComponent* Inv = Inventory.Get())
+        {
+            Inv->UseSlot(Index);   // drink the potion, etc.
+        }
+        return FReply::Handled();
+    }
+    // Left button: start watching for a drag (a click without moving stays a click).
+    return UWidgetBlueprintLibrary::DetectDragIfPressed(MouseEvent, this, EKeys::LeftMouseButton).NativeReply;
+}
+
+void UInventorySlotWidget::NativeOnDragDetected(const FGeometry& Geometry, const FPointerEvent& MouseEvent, UDragDropOperation*& OutOperation)
+{
+    UInventoryDragOperation* Op = Cast<UInventoryDragOperation>(
+        UWidgetBlueprintLibrary::CreateDragDropOperation(UInventoryDragOperation::StaticClass()));
+    Op->FromSlot = Index;
+    Op->Inventory = Inventory;
+    Op->Pivot = EDragPivot::CenterCenter;
+    if (DragVisualClass)
+    {
+        UUserWidget* Visual = CreateWidget<UUserWidget>(this, DragVisualClass);
+        Op->DefaultDragVisual = Visual;
+    }
+    OutOperation = Op;
+}
+
+bool UInventorySlotWidget::NativeOnDrop(const FGeometry& Geometry, const FDragDropEvent& DragDropEvent, UDragDropOperation* Operation)
+{
+    Frame->SetBrushColor(NormalColor);
+    const UInventoryDragOperation* Op = Cast<UInventoryDragOperation>(Operation);
+    UInventoryComponent* Inv = Inventory.Get();
+    // Only accept drops from the same inventory (a chest would be a second component).
+    if (!Op || !Inv || Op->Inventory.Get() != Inv)
+    {
+        return false;
+    }
+    return Inv->MoveSlot(Op->FromSlot, Index);   // the component broadcasts; the grid redraws
+}
+
+void UInventorySlotWidget::NativeOnDragEnter(const FGeometry& Geometry, const FDragDropEvent& DragDropEvent, UDragDropOperation* Operation)
+{
+    Frame->SetBrushColor(HoverColor);
+}
+
+void UInventorySlotWidget::NativeOnDragLeave(const FDragDropEvent& DragDropEvent, UDragDropOperation* Operation)
+{
+    Frame->SetBrushColor(NormalColor);
+}
+
+void UInventorySlotWidget::NativeOnDragCancelled(const FDragDropEvent& DragDropEvent, UDragDropOperation* Operation)
+{
+    // Dropped somewhere that isn't a slot: outside the inventory window means "drop in the world".
+    const UInventoryDragOperation* Op = Cast<UInventoryDragOperation>(Operation);
+    if (Op && Op->Inventory.IsValid())
+    {
+        Op->Inventory->DropSlot(Op->FromSlot);
+    }
+}
+```
+</Code>
+
+`DetectDragIfPressed` is the key detail: on mouse down it tells Slate to watch the mouse; only if it moves a few pixels while held does `NativeOnDragDetected` run. A click without movement stays a click.
+
+## <span class="sec-tag">Step 2</span>The grid
+
+<Code file="InventoryGridWidget.h" on="Source/MyGame/Public">
+```cpp
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Blueprint/UserWidget.h"
+#include "InventoryGridWidget.generated.h"
+
+class UUniformGridPanel;
+class UInventoryComponent;
+class UInventorySlotWidget;
+
+UCLASS(Abstract)
+class MYGAME_API UInventoryGridWidget : public UUserWidget
+{
+    GENERATED_BODY()
+
+protected:
+    virtual void NativeConstruct() override;
+    virtual void NativeDestruct() override;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UUniformGridPanel> Grid;
+    UPROPERTY(EditDefaultsOnly, Category = "Inventory") TSubclassOf<UInventorySlotWidget> SlotClass;
+    UPROPERTY(EditDefaultsOnly, Category = "Inventory", meta = (ClampMin = "1")) int32 Columns = 4;
+
+private:
+    UFUNCTION() void Refresh();
+
+    TWeakObjectPtr<UInventoryComponent> Inventory;
+
+    // Slot widgets are reused between refreshes instead of being re-created.
+    UPROPERTY() TArray<TObjectPtr<UInventorySlotWidget>> SlotWidgets;
+};
+```
+</Code>
+
+<Code file="InventoryGridWidget.cpp" on="Source/MyGame/Private">
+```cpp
+#include "InventoryGridWidget.h"
+#include "InventorySlotWidget.h"
+#include "InventoryComponent.h"
+#include "Components/UniformGridPanel.h"
+
+void UInventoryGridWidget::NativeConstruct()
+{
+    Super::NativeConstruct();
+    if (APawn* Pawn = GetOwningPlayerPawn())
+    {
+        if (UInventoryComponent* Inv = Pawn->FindComponentByClass<UInventoryComponent>())
+        {
+            Inventory = Inv;
+            Inv->OnInventoryChanged.AddDynamic(this, &UInventoryGridWidget::Refresh);
+        }
+    }
+    Refresh();
+}
+
+void UInventoryGridWidget::NativeDestruct()
+{
+    if (UInventoryComponent* Inv = Inventory.Get())
+    {
+        Inv->OnInventoryChanged.RemoveDynamic(this, &UInventoryGridWidget::Refresh);
+    }
+    Super::NativeDestruct();
+}
+
+void UInventoryGridWidget::Refresh()
+{
+    UInventoryComponent* Inv = Inventory.Get();
+    if (!Inv || !SlotClass)
+    {
+        return;
+    }
+    const TArray<FItemStack>& Stacks = Inv->GetSlots();
+
+    // Make widgets only when the slot count grows; reuse the rest.
+    while (SlotWidgets.Num() < Stacks.Num())
+    {
+        const int32 I = SlotWidgets.Num();
+        UInventorySlotWidget* W = CreateWidget<UInventorySlotWidget>(this, SlotClass);
+        Grid->AddChildToUniformGrid(W, I / Columns, I % Columns);
+        SlotWidgets.Add(W);
+    }
+    for (int32 I = 0; I < Stacks.Num(); ++I)
+    {
+        SlotWidgets[I]->Setup(Inv, I, Stacks[I]);
+    }
+}
+```
+</Code>
+
+## <span class="sec-tag">Step 3</span>Build the widgets and open them
+
+<Steps title="WBP_InventorySlot, WBP_InventoryGrid">
+
+1. Build. `WBP_InventorySlot` (parent **InventorySlotWidget**): a **Size Box** 72 × 72 → **Border** named `Frame` (padding 4) → **Overlay** with an **Image** `Icon` (fill) and a **Text** `CountText` aligned bottom-right.
+2. `WBP_DragIcon`: just an Image of 64 × 64 (bind its brush in the slot's drag code, or make it show the dragged item by passing the icon in an exposed variable).
+3. `WBP_InventoryGrid` (parent **InventoryGridWidget**): a **Border** as the window, inside it a **Uniform Grid Panel** named `Grid` with **Slot Padding** 4. Set **Slot Class** to `WBP_InventorySlot`, **Columns** 4.
+4. Add an `IA_Inventory` action (Tab / I / gamepad Back). In the player controller, toggle the widget: on open, **Add to Viewport**, input mode **Game and UI**, show cursor; on close, remove it and go back to **Game Only**.
+5. Play, pick up a few items, press Tab. Drag a potion onto another potion stack: they merge up to the max stack. Drag a sword onto a potion: they swap. Drag outside the window: the item drops in front of you.
+
+</Steps>
+
+<BP name="BP_HeroController" graph="Event Graph" rows={[
+  ['ev:IA_Inventory (Started)', 'fn:Branch|Is Valid (InventoryWidget) and In Viewport', 'fn:Remove from Parent', 'fn:Set Input Mode Game Only'],
+  ['ev:(else)', 'fn:Create Widget|WBP_InventoryGrid', 'fn:Add to Viewport', 'fn:Set Input Mode Game and UI'],
+]} note="Keep a reference to the widget so the next Tab closes the same one. Show and hide the mouse cursor in the same place." />
+
+<Callout kind="tip" title="Hundreds of items? Use a Tile View">
+A Uniform Grid makes one widget per slot. For a shop with 500 items, use a **Tile View**: you give it a list of UObjects (one per item) and an entry widget class implementing **User Object List Entry**; it creates widgets only for visible rows and recycles them as you scroll.
+</Callout>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Dragging never starts | Mouse down returns Handled without detecting a drag | Return `DetectDragIfPressed(...).NativeReply` |
+| Drop never arrives | The icon or text is hit-testable and catches the drop | Make children **Not Hit-Testable** |
+| Items vanish when dropped on empty space inside the window | The window background isn't a drop target, so it counts as cancelled | Handle `NativeOnDrop` on the window to return true (do nothing) |
+| Grid doesn't update | Not bound to `OnInventoryChanged` | Bind in `NativeConstruct`, unbind in `NativeDestruct` |
+| Every refresh rebuilds all widgets (stutter) | Clearing and recreating | Reuse slot widgets |
+| Clicks fall through to the game | Input mode Game Only | Game and UI while the inventory is open |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'Why does the grid redraw on OnInventoryChanged instead of after each drop?', o:['It\'s faster','Changes can come from anywhere (pickups, scripts, the server); the component is the single source of truth','Drops don\'t work otherwise','For tooltips'], a:1, w:'Redrawing on the component\'s event keeps the UI correct whatever changed it.'},
+  {q:'What does DetectDragIfPressed do?', o:['Starts dragging immediately','Watches the mouse after a press and only starts a drag if it moves while held','Drops the item','Plays a sound'], a:1, w:'It distinguishes clicks from drags.'},
+  {q:'What does a drag drop operation carry here?', o:['The item object only','The source slot index and inventory, plus a visual','A copy of the whole inventory','Nothing'], a:1, w:'The payload tells the target what is being dragged.'},
+  {q:'A drop outside every slot calls…', o:['NativeOnDrop','NativeOnDragCancelled','NativeOnDragEnter','Nothing'], a:1, w:'Unhandled drops cancel the operation.'},
+  {q:'When would you choose a Tile View over a Uniform Grid?', o:['For 8 slots','For hundreds of items, because it only creates widgets for visible entries','Never','For tooltips'], a:1, w:'List and tile views virtualise their entries.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. Split a stack
+
+Shift + drag should move only half the stack.
+
+<details>
+<summary>Show a solution</summary>
+
+Add `bool bSplit` to the drag operation and set it from `MouseEvent.IsShiftDown()` when the drag starts. Give the component `bool SplitSlot(int32 From, int32 To)`: only if the target is empty, move `Count / 2` (at least 1) into it; otherwise fall back to `MoveSlot`. In `NativeOnDrop`, call `SplitSlot` when `Op->bSplit`. Keep the rule in the component, not the widget, so a gamepad UI can split too.
+</details>
+
+### 2. Equipment slots
+
+Add a weapon slot and an armour slot next to the grid that only accept matching items.
+
+<details>
+<summary>Show a solution</summary>
+
+Give `UItemData` an `EItemCategory` (Weapon, Armour, Consumable…). Add an equipment component with `TMap<EItemCategory, FItemStack> Equipped` and `bool Equip(UInventoryComponent* From, int32 Slot)`. Make `UEquipSlotWidget` with an `AcceptedCategory`. In its `NativeOnDragOver`, return true only if the dragged item's category matches (and tint red when it doesn't); in `NativeOnDrop`, call `Equip`. Equipping can then call lesson 5-1's `EquipToSocket` so the sword appears in the hand.
+</details>
+
+### 3. Load icons without hitches
+
+`LoadSynchronous` on a big icon can hitch. Load icons asynchronously.
+
+<details>
+<summary>Show a solution</summary>
+
+In `Setup`, if `Stack.Item->Icon.IsPending()` (not loaded yet), show a placeholder and request it with the streamable manager from lesson 3-8: `UAssetManager::GetStreamableManager().RequestAsyncLoad(Icon.ToSoftObjectPath(), FStreamableDelegate::CreateWeakLambda(this, [this, Icon]() { this->Icon->SetBrushFromTexture(Icon.Get()); }))`. The weak lambda won't run if the widget was destroyed meanwhile. Many games load all inventory icons at startup instead, since icons are small.
+</details>

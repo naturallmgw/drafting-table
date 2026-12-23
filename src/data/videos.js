@@ -69,4 +69,11 @@ export const VIDEOS = {
   "0iRcG55c2Tw": { title: "Complete Guide to Unreal Engine State Trees | C++ AI, Evaluators & Tasks", channel: "Unreal Builder Studio", handle: '', length: '', checked: '2026-12-23' },
   UN6QbRnOPXc: { title: "Unreal Engine 5 Tutorial - AI Part 14: AI Using Cover", channel: "Ryan Laley", handle: '', length: '', checked: '2026-12-23' },
   RoiWZPNowPA: { title: "Enemy AI Shooting and Combat Behavior Tree in Unreal Engine", channel: "Rambod Dev", handle: '', length: '', checked: '2026-12-23' },
+  SDpHfF6ZaRY: { title: "Unreal Engine #07 - Building User Widget/HUD/UI with C++", channel: "Unreal4Pro", handle: '@Unreal4Pro', length: '', checked: '2026-12-23' },
+  J0HMdANGHwo: { title: "Player HUD User Interface in UE5 | Survival FPS Series | C++", channel: "Mythical Gamer Dev", handle: '@MythicalGamerDev', length: '', checked: '2026-12-23' },
+  d_YLd1vna_M: { title: "Unreal Engine 5 Tutorial How to make a Main Menu & Pause Menu!", channel: "Ali107", handle: '@Ali107', length: '', checked: '2026-12-23' },
+  "6m4IsJPEmLM": { title: "UE5 Settings Menu Tutorial (Graphics and Audio)", channel: "Breakbound Development", handle: '@BreakboundDevelopment', length: '', checked: '2026-12-23' },
+  A8nSGK0mXBM: { title: "UE5 Tutorial - Drag and Drop Inventory (Part 1)", channel: "SoftStoneGames", handle: '@SoftStoneGames', length: '', checked: '2026-12-23' },
+  uQisYatymjg: { title: "Common UI tutorial - easy gamepad UI in Unreal Engine 5", channel: "Isbushka Oji", handle: '@isbushka-oji', length: '', checked: '2026-12-23' },
+  scILSi9qvTk: { title: "Common UI - Activatable Widgets & Widget Stacks Tutorial", channel: "UI Made Simple", handle: '@UIMadeSimple', length: '', checked: '2026-12-23' },
 };

@@ -104,6 +104,8 @@ def check(path):
             n = len(re.findall(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"", o))
             if int(a) >= n: errs.append(f'quiz question {i + 1}: answer {a} but {n} options')
     if '<Quiz' not in src: errs.append('no quiz')
+    for tag in re.finditer(r'<(?:Fig|BP)\b.*?/>', src, re.S):
+        if '\\"' in tag.group(0): errs.append('a component attribute contains \\" (MDX cannot escape quotes there; use curly quotes)')
     if src.count('<details>') < 3: errs.append('fewer than 3 exercises with solutions')
     for bp in re.finditer(r'<BP\b(.*?)/>', src, re.S):
         if 'rows={[' not in bp.group(1): errs.append('a <BP> has no rows')
