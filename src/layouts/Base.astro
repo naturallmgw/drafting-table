@@ -1,0 +1,49 @@
+---
+import { T, ALL, SH_URL, PM_URL } from '../data/curriculum.js';
+const { title, description = 'Learn Unreal Engine 5: the editor, Blueprints, C++, characters, guns, animation, AI, UI, lighting, multiplayer and shipping a game, drawn out step by step.' } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const ver = Date.now().toString(36);
+const lessons = import.meta.glob('../pages/lessons/*.mdx');
+const ready = ALL.filter((m) => m.lesson && lessons[`../pages/lessons/${m.lesson}.mdx`]).length;
+---
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0e3b69">
+<script is:inline>(function(){var t;try{t=localStorage.getItem('dt-theme')}catch(e){}if(t!=='light'&&t!=='dark')t=window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=t;var m=document.querySelector('meta[name=theme-color]');if(m)m.content=t==='dark'?'#0e3b69':'#f3efe3'})()</script>
+<title>{title}</title>
+<meta name="description" content={description}>
+<link rel="icon" href={`data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='6' fill='%230e3b69'/><path d='M14 50 L14 14 L50 50 Z M22 42 L22 33 L31 42 Z' fill='none' stroke='white' stroke-width='3.5' stroke-linejoin='round'/></svg>`}>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Architects+Daughter&family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href={`${base}styles.css?v=${ver}`}>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href={base}><span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V4l16 16z"/><path d="M8 16v-4l4 4z"/></svg></span><span class="bt">Drafting <b>Table</b></span></a>
+  <nav aria-label="Sheets">
+    {T.map((t) => <a href={`${base}#sheet-${t.id}`}><i>{t.num}</i> {t.name}</a>)}
+  </nav>
+  <a class="koc" href={SH_URL} title="The companion C and C++ course">C++ course <span aria-hidden="true">↗</span></a>
+  <span id="tot" data-total={ALL.length}></span>
+  <button class="tgl" id="theme" type="button" aria-label="Switch to light mode" title="Switch between blueprint and vellum">
+    <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+    <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2 12h2.5M19.5 12H22M4.2 19.8 6 18M18 6l1.8-1.8"/></svg>
+  </button>
+</div></header>
+
+<main><slot /></main>
+
+<footer class="site"><div class="wrap">
+  <p class="fbrand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V4l16 16z"/><path d="M8 16v-4l4 4z"/></svg></span> Drafting Table <span class="wt">(working title)</span></p>
+  <p>{ready} of the {ALL.length} lessons are written so far.{ready < ALL.length && ' The sheet index shows what each of the others will cover and what you\'ll build.'}</p>
+  <p>Plain C and C++ are taught properly on the companion site, <a href={SH_URL}>Stack &amp; Heap</a>. Coming from Unity? <a href={PM_URL}>Play Mode</a> is the Unity course. Videos are by the teachers credited under each one, on YouTube.</p>
+  <p>Your progress is saved in this browser. <a href="/">Make a free NLM Learn account</a> to keep it on any device and see all your courses in one place. Unreal and Unreal Engine are trademarks of Epic Games, Inc.; this site is not made by or connected with Epic Games.</p>
+</div></footer>
+<script is:inline src={`${base}widgets.js?v=${ver}`}></script>
+<script type="module" src="/sync.js"></script>
+</body>
+</html>

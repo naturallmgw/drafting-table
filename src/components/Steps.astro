@@ -1,0 +1,5 @@
+---
+// Numbered steps to do in the Unreal editor. Write a normal numbered Markdown list inside.
+const { title } = Astro.props;
+---
+<div class="steps">{title && <p class="steps-t"><span class="ed-ico" aria-hidden="true">▶</span>{title}</p>}<slot /></div>

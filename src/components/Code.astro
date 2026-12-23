@@ -1,0 +1,19 @@
+---
+// A C++ file students add to their Unreal project. Put one ```cpp fence inside.
+//   <Code file="SpinningActor.h" on="Source/MyGame">
+//   ```cpp
+//   ...
+//   ```
+//   </Code>
+// file: the file name. on: where it goes or what it's for (optional).
+// tools/check.py compiles every Code block of a lesson together with g++ against tools/stubs/UE.h,
+// a hand-written model of the parts of the Unreal API the lessons use. It is not the real engine.
+// check="skip" leaves a block out of that check (for deliberately broken examples or config files).
+const { file, on } = Astro.props;
+const ext = (file.split('.').pop() || '').toLowerCase();
+const tag = ext === 'h' ? 'H' : ext === 'cpp' ? 'C++' : ext === 'cs' ? 'C#' : ext === 'ini' ? 'INI' : ext === 'py' ? 'PY' : file.startsWith('.git') ? 'GIT' : ext === 'cs' ? 'C#' : ext.length <= 4 ? ext.toUpperCase() : 'FILE';
+---
+<div class="script">
+  <div class="script-h"><span class="sf"><span class="cs-ico" aria-hidden="true">{tag}</span>{file}</span>{on && <span class="son" set:html={on} />}</div>
+  <slot />
+</div>

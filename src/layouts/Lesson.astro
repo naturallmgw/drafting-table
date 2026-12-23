@@ -1,0 +1,62 @@
+---
+// Layout for every lesson. Each lesson is an .mdx file in src/pages/lessons/ whose frontmatter sets:
+//   title, sheet (a, b, c, g, n, i, u, l, m or s), module, meta, lede, time,
+//   video (main video id from src/data/videos.js), videoNote, more (list of extra video ids), next {href, label}
+import Base from './Base.astro';
+import Video from '../components/Video.astro';
+import { T, LEVELS, SH, shHref } from '../data/curriculum.js';
+const { frontmatter: f } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const sheet = T.find((t) => t.id === f.sheet);
+const mod = sheet.mods.find((m) => m[0] === f.module);
+const [diff] = LEVELS[mod[2]];
+const cpp = mod[6] || [];
+---
+<Base title={`${f.title} · Drafting Table`} description={f.lede}>
+  <article class={`lesson w-${f.sheet}`}>
+    <div class="lhead"><div class="wrap">
+      <a class="back" href={`${base}#sheet-${f.sheet}`}>← Back to the sheet index</a>
+      <div class="lh">
+        <div>
+          <p class="meta"><span class="wcn">Sheet {sheet.num} · {sheet.name}</span><span>{diff}</span>{f.meta.split(' · ').map((m) => <span>{m}</span>)}</p>
+          <h1>{f.title}</h1>
+          <p class="lede">{f.lede}</p>
+        </div>
+        <div class="tblock" aria-hidden="true">
+          <div class="full"><span><small>Project</small><b>Drafting Table</b></span></div>
+          <div><span class="big"><small>Sheet</small><b>{sheet.num}</b></span><span class="big"><small>Drawing</small><b>{f.module.slice(1)}</b></span></div>
+          <div><span><small>Level</small>{diff}</span><span><small>Engine</small>UE 5</span></div>
+          <div class="full"><span><small>Title</small>{sheet.name}</span></div>
+        </div>
+      </div>
+    </div></div>
+    <div class="wrap brief">
+      <div class="brief-v">
+        <p class="kicker">Watch alongside</p>
+        <Video id={f.video} note={f.videoNote} />
+      </div>
+      <div class="brief-r">
+        <div class="panel build"><p class="kicker">You'll build</p><p>{mod[4]}</p></div>
+        {cpp.length > 0 && (
+          <div class="panel csb"><p class="kicker">The C++ behind this</p>
+            <ul>{cpp.map((id) => <li><a href={shHref(id)}><span class="kid">{id}</span>{SH[id][0]}</a></li>)}</ul>
+            <p class="small">On Stack &amp; Heap, the companion C and C++ course. Rusty on C++? Read these first or keep them open in a tab.</p>
+          </div>
+        )}
+      </div>
+    </div>
+    <div class="wrap lbody">
+      <slot />
+      {f.more && f.more.length > 0 && (
+        <section class="more">
+          <h2><span class="sec-tag">More to watch</span>Other good videos on this</h2>
+          <div class="more-g">{f.more.map((id) => <Video id={id} small />)}</div>
+        </section>
+      )}
+      <div class="lfoot">
+        <button class="done" type="button" data-m={f.module} aria-pressed="false">Mark drawing complete</button>
+        {f.next && <a class="btn pri" href={`${base}${f.next.href}`}>{f.next.label} <span aria-hidden="true">→</span></a>}
+      </div>
+    </div>
+  </article>
+</Base>

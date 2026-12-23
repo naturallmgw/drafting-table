@@ -1,0 +1,165 @@
+---
+import Base from '../layouts/Base.astro';
+import { T, LEVELS, ALL, SH, shHref, SH_URL, PM_URL } from '../data/curriculum.js';
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+// Which lessons are written: a slug counts only once its .mdx file exists.
+const raw = import.meta.glob('./lessons/*.mdx', { query: '?raw', import: 'default', eager: true });
+const has = (slug) => !!(slug && raw[`./lessons/${slug}.mdx`]);
+const ready = ALL.filter((m) => has(m.lesson));
+const steps = [
+  ['Watch', 'A video by a teacher we trust sits beside each lesson, so you can see it done first.'],
+  ['Build it in the editor', 'Numbered steps for the Unreal editor: which panel, which setting, which node.'],
+  ['Wire the Blueprint', 'Every graph drawn node by node, so you can rebuild it exactly.'],
+  ['Write the C++', 'Complete header and source files, explained, with links to the C++ ideas on Stack & Heap.'],
+  ['Check and practise', 'A quiz that explains each answer, then exercises with full solutions.'],
+];
+// Sheet index layout: one row per sheet, drawings in boxes along a dimension line.
+const ROW = 70, X0 = 230, GAP = 78;
+const mapH = T.length * ROW + 24;
+const W = Math.max(960, X0 + (Math.max(...T.map((t) => t.mods.length)) - 1) * GAP + 60);
+const node = (ti, mi) => [X0 + mi * GAP, 46 + ti * ROW];
+// Words to search for each lesson: its intro, section headings and file names.
+const searchText = {};
+for (const [path, text] of Object.entries(raw)) {
+  const slug = path.split('/').pop().replace('.mdx', '');
+  const lede = (text.match(/^lede:\s*"(.*)"\s*$/m) || [])[1] || '';
+  const heads = [...text.matchAll(/^#{2,3} (?:<span[^>]*>[^<]*<\/span>)?(.+)$/gm)].map((m) => m[1]);
+  const files = [...text.matchAll(/<Code file="([^"]+)"/g)].map((m) => m[1].replace(/\.(h|cpp)$/, ''));
+  const bps = [...text.matchAll(/<BP name="([^"]+)"/g)].map((m) => m[1]);
+  searchText[slug] = [lede, ...heads, ...files, ...bps].join(' ');
+}
+const hay = (m) => [m[1], m[3], m[4], has(m[5]) ? searchText[m[5]] || '' : ''].join(' ').toLowerCase();
+const first = T[0].mods[0];
+---
+<Base title="Drafting Table: learn Unreal Engine 5, with Blueprints and C++">
+  <section class="hero"><div class="wrap hero-g">
+    <div class="hero-l">
+      <p class="eyebrow"><span class="pl" aria-hidden="true">◢</span> Unreal Engine 5 · Blueprints · C++ · from empty project to shipped game</p>
+      <h1>Draw up real games in Unreal <em>and understand every wire and line of code</em></h1>
+      <p class="lede">Ten sheets of drawings take you from installing the engine to Blueprints, Unreal's C++, characters and guns, animation, enemies that think, menus, Lumen lighting, multiplayer and a packaged game. Each lesson has a video to watch alongside, graphs drawn node by node, complete C++ files, and links to the C++ behind them on <a href={SH_URL}>Stack &amp; Heap</a>.</p>
+      <div class="btns">
+        <a class="btn pri" href={has(first[5]) ? `${base}lessons/${first[5]}/` : '#sheet-a'}>Start: install Unreal <span aria-hidden="true">→</span></a>
+        <a class="btn" href="#sheet-g">Jump to characters and guns</a>
+      </div>
+      <dl class="stats">
+        <div><dt>Drawings</dt><dd>{ALL.length}</dd></div>
+        <div><dt>Sheets</dt><dd>{T.length}</dd></div>
+        <div><dt>Written for</dt><dd>UE 5</dd></div>
+      </dl>
+    </div>
+    <div class="hero-r">
+      <div class="bp" id="bp" role="group" aria-label="A small Blueprint. Press Simulate to run it and watch crates spawn.">
+        <div class="bp-bar"><span><b>BP_CrateSpawner</b> · Event Graph</span><span class="sp"></span>
+          <button type="button" class="bp-play" id="bpPlay" aria-pressed="false"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1v10l9-5z"/></svg><span>Simulate</span></button>
+        </div>
+        <div class="bp-g">
+          <svg id="bpGraph" viewBox="0 0 560 250" aria-hidden="true">
+            <g class="nd" transform="translate(14 16)"><rect class="b" width="140" height="44" rx="6"/><rect class="h" width="140" height="20" rx="6" fill="#a8322a"/><rect class="h" y="12" width="140" height="8" fill="#a8322a"/><text x="10" y="14">Event BeginPlay</text><text class="p" x="10" y="36">▷</text></g>
+            <g class="nd" transform="translate(196 16)"><rect class="b" width="170" height="78" rx="6"/><rect class="h" width="170" height="20" rx="6" fill="#2c5f9e"/><rect class="h" y="12" width="170" height="8" fill="#2c5f9e"/><text x="10" y="14">Set Timer by Event</text><text class="p" x="10" y="36">▷ Event ◁ SpawnCrate</text><text class="p" x="10" y="52">Time  0.8</text><text class="p" x="10" y="68">Looping  ☑</text></g>
+            <g class="nd" transform="translate(14 136)"><rect class="b" width="150" height="44" rx="6"/><rect class="h" width="150" height="20" rx="6" fill="#a8322a"/><rect class="h" y="12" width="150" height="8" fill="#a8322a"/><text x="10" y="14">Custom Event</text><text class="p" x="10" y="36">SpawnCrate  ▷</text></g>
+            <g class="nd" transform="translate(196 124)"><rect class="b" width="170" height="78" rx="6"/><rect class="h" width="170" height="20" rx="6" fill="#2c5f9e"/><rect class="h" y="12" width="170" height="8" fill="#2c5f9e"/><text x="10" y="14">SpawnActor BP_Crate</text><text class="p" x="10" y="36">▷ exec</text><text class="p" x="10" y="52">Spawn Transform ●</text><text class="p" x="10" y="68">Return Value ●</text></g>
+            <g class="nd" transform="translate(398 124)"><rect class="b" width="148" height="60" rx="6"/><rect class="h" width="148" height="20" rx="6" fill="#2c5f9e"/><rect class="h" y="12" width="148" height="8" fill="#2c5f9e"/><text x="10" y="14">Print String</text><text class="p" x="10" y="36">▷ exec</text><text class="p" x="10" y="52">"Crates: " + N</text></g>
+            <g class="nd" transform="translate(14 206)"><rect class="b" width="170" height="36" rx="6"/><rect class="h" width="170" height="16" rx="6" fill="#3a7d44"/><rect class="h" y="10" width="170" height="6" fill="#3a7d44"/><text x="10" y="12">Random Point in Box</text><text class="p" x="10" y="30">Return Value ●</text></g>
+            <path class="wire" id="w1" d="M154 48 C 176 48, 176 48, 198 48"/>
+            <path class="wire" id="w2" d="M164 168 C 180 168, 182 160, 198 160"/>
+            <path class="wire" id="w3" d="M366 160 C 382 160, 382 160, 400 160"/>
+            <path class="dwire" d="M184 236 C 200 236, 180 176, 198 176" stroke="#e5a83a"/>
+            <path class="pulse" id="p1" d="M154 48 C 176 48, 176 48, 198 48"/>
+            <path class="pulse" id="p2" d="M164 168 C 180 168, 182 160, 198 160"/>
+            <path class="pulse" id="p3" d="M366 160 C 382 160, 382 160, 400 160"/>
+          </svg>
+        </div>
+        <div class="bp-vp">
+          <svg id="bpView" viewBox="0 0 300 150" aria-hidden="true">
+            <g id="vpFloor"></g><g id="vpCrates"></g>
+          </svg>
+          <div class="bp-log" id="bpLog"><p>Press Simulate to run the graph.</p></div>
+        </div>
+      </div>
+    </div>
+  </div></section>
+
+  <section class="wrap mapbox">
+    <div class="mb-head">
+      <p class="eyebrow"><span class="pl" aria-hidden="true">◢</span> sheet index</p>
+      <p class="hint">Each box is a drawing (a module). Shaded ones have a full lesson; drawings you complete fill in. Tap one to jump to it.</p>
+    </div>
+    <div class="mapscroll">
+      <svg id="map" class="map" viewBox={`0 0 ${W} ${mapH}`} role="img" aria-label="Sheet index: ten sheets of drawings">
+        {T.map((t, ti) => {
+          const pts = t.mods.map((_, mi) => node(ti, mi));
+          const y = 46 + ti * ROW;
+          return (
+            <g class={`mw w-${t.id}`}>
+              {ti > 0 && <line class="mrow" x1="0" y1={y - ROW / 2 - 2} x2={W} y2={y - ROW / 2 - 2} />}
+              <text class="mwn" x="18" y={y - 3}>Sheet {t.num}</text>
+              <text class="mwt" x="18" y={y + 14}>{t.name}</text>
+              <line class="mdim" x1={pts[0][0]} y1={y + 24} x2={pts[pts.length - 1][0]} y2={y + 24} />
+              {pts.map(([x]) => <line class="mdim" x1={x} y1={y + 19} x2={x} y2={y + 29} />)}
+              {t.mods.map((m, mi) => {
+                const [x, yy] = pts[mi];
+                return (
+                  <a href={`#m-${m[0]}`} class={`mn${has(m[5]) ? ' ready' : ''}`} data-m={m[0]}>
+                    <title>{`${t.num}-${m[0].slice(1)} ${m[1]}${has(m[5]) ? ' (lesson ready)' : ''}`}</title>
+                    <rect x={x - 17} y={yy - 17} width="34" height="34" />
+                    <text x={x} y={yy + 5}>{m[0].slice(1)}</text>
+                  </a>
+                );
+              })}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  </section>
+
+  <section class="wrap finder" aria-label="Search the lessons">
+    <label class="fl" for="find"><span class="pl" aria-hidden="true">◢</span> find a drawing</label>
+    <div class="fbox">
+      <input id="find" type="search" placeholder="Try: Lumen, Behavior Tree, line trace, RepNotify, montage..." autocomplete="off" spellcheck="false" />
+      <span id="findCount" class="fcount" aria-live="polite"></span>
+    </div>
+    <ul id="findResults" class="fres" hidden></ul>
+  </section>
+
+  <section class="how"><div class="wrap">
+    <p class="eyebrow"><span class="pl" aria-hidden="true">◢</span> how every lesson works</p>
+    <ol>{steps.map(([b, t], i) => <li><span class="hn">0{i + 1}</span><b>{b}</b>{t}</li>)}</ol>
+    <p class="how-cs">Combined with <a href={SH_URL}>Stack &amp; Heap</a>: this site teaches Unreal, that one teaches C and C++. When a lesson here leans on an idea like inheritance, smart pointers or templates, it links straight to the module there that explains it. Coming from Unity? <a href={PM_URL}>Play Mode</a> covers the same games in Unity, and lessons here point out what's different.</p>
+  </div></section>
+
+  {T.map((t) => (
+    <section class={`world w-${t.id}`} id={`sheet-${t.id}`}><div class="wrap">
+      <div class="whead">
+        <div class="wnum" aria-hidden="true">{t.num}</div>
+        <div class="wt">
+          <p class="wlabel">Sheet {t.num} · {t.tag}</p>
+          <h2>{t.name}</h2>
+          <p>{t.blurb}</p>
+        </div>
+        <div class="prog"><div class="bar"><i></i></div><span class="cnt"></span></div>
+      </div>
+      <div class="mods">
+        {t.mods.map((m) => {
+          const [id, title, lv, topics, build, lesson, cpp] = m;
+          const ok = has(lesson);
+          return (
+            <article class={`mod${ok ? ' ready' : ''}`} id={`m-${id}`} data-find={hay(m)} data-title={`${t.num}-${id.slice(1)} ${title}`} data-href={ok ? `${base}lessons/${lesson}/` : `#m-${id}`}>
+              <div class="mtop">
+                <span class="mno">{t.num}-{id.slice(1)}</span>
+                <span class="diff">{LEVELS[lv][0]}</span>
+                {ok && <span class="chip">lesson ready</span>}
+                <span class="chk" aria-hidden="true">✓</span>
+              </div>
+              <h3>{ok ? <a href={`${base}lessons/${lesson}/`}>{title}</a> : title}</h3>
+              <p class="topics">{topics}</p>
+              <p class="bld"><b>You'll build:</b> {build}</p>
+              {cpp.length > 0 && <p class="csl"><span>C++:</span>{cpp.map((k) => <a href={shHref(k)} title={`Stack & Heap: ${SH[k][0]}`}>{SH[k][0]}</a>)}</p>}
+              {ok && <a class="go" href={`${base}lessons/${lesson}/`}>Open this drawing <span aria-hidden="true">→</span></a>}
+            </article>
+          );
+        })}
+      </div>
+    </div></section>
+  ))}
+</Base>

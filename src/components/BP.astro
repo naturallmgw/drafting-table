@@ -1,0 +1,42 @@
+---
+// A Blueprint graph drawn as nodes joined by execution wires, read left to right.
+//   <BP name="BP_Pickup" graph="Event Graph" rows={[
+//     ['ev:Event BeginPlay', 'fn:Set Timer by Event|Time: 2.0|Looping: ✓', 'fn:Print String|In String: "Hi"'],
+//     ['#then', 'pure:Get Actor Location'],
+//   ]} note="Optional words under the graph." />
+// Each node is 'kind:Title|pin|pin...'. kind: ev (red event), fn (blue function), pure (green pure),
+// flow (grey flow control), var (purple variable), ma (gold macro). Leave kind out for fn.
+// A row may start with '#label' to write a hand-lettered label in front of it.
+// '~' on its own starts a node that is not wired to the one before it.
+const { name, graph = 'Event Graph', rows = [], note } = Astro.props;
+const parse = (s) => {
+  const m = s.match(/^(ev|fn|pure|flow|var|ma):/);
+  const kind = m ? m[1] : 'fn';
+  const [title, ...pins] = (m ? s.slice(m[0].length) : s).split('|');
+  return { kind, title, pins };
+};
+---
+<div class="bpg">
+  <div class="bpg-h"><span><span class="bpi" aria-hidden="true">BP</span>{name}</span><span class="bpw">{graph}</span></div>
+  <div class="bpg-b">
+    {rows.map((row) => {
+      const label = row[0] && row[0].startsWith('#') ? row[0].slice(1) : null;
+      const items = label ? row.slice(1) : row;
+      return (
+        <div class="bpr">
+          {label && <span class="rl">{label}</span>}
+          {items.map((s, i) => {
+            if (s === '~') return null;
+            const n = parse(s);
+            const wired = i > 0 && items[i - 1] !== '~';
+            return (<>
+              {wired && <span class="bw" aria-hidden="true"></span>}
+              <div class={`bn ${n.kind}`}><div class="bh">{n.title}</div>{n.pins.length > 0 && <ul>{n.pins.map((p) => <li>{p}</li>)}</ul>}</div>
+            </>);
+          })}
+        </div>
+      );
+    })}
+  </div>
+  {note && <p class="bpg-n" set:html={note} />}
+</div>

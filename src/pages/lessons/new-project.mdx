@@ -1,0 +1,272 @@
+---
+layout: ../../layouts/Lesson.astro
+title: "Install Unreal Engine and create your first project"
+sheet: a
+module: a1
+meta: about 60 minutes · no experience needed · 5-question quiz · 3 exercises
+lede: "You'll install Unreal Engine 5 through the Epic Games Launcher, choose a version, create a third-person project with the right settings, learn what every folder in it is for, save your own level and make it the one the game opens, and put the whole thing under Git with Git LFS before you change anything else."
+video: SgSFYJF_vNQ
+videoNote: "Epic's own beginner series starts here: Luke Anderton creates a third-person project and walks through the windows you'll meet in the next lesson. It's short; watch it first, then follow the steps below."
+more:
+  - e83pKSlfGR0
+next:
+  href: lessons/editor-basics/
+  label: "Next: the editor"
+---
+import Fig from '../../components/Fig.astro';
+import Code from '../../components/Code.astro';
+import Steps from '../../components/Steps.astro';
+import Callout from '../../components/Callout.astro';
+import Quiz from '../../components/Quiz.astro';
+
+## <span class="sec-tag">The picture</span>An engine, a launcher and a project
+
+Three things get confused at the start, so let's separate them:
+
+- **The Epic Games Launcher** is a small app that downloads engines, keeps them up to date and lists your projects. You can also get assets from **Fab**, Epic's store, through it.
+- **The engine** is Unreal Engine itself: the editor you work in, plus everything your game is built on. You can have several versions installed side by side, such as 5.6 and 5.7.
+- **A project** is your game: a folder with a `.uproject` file and everything you make. Each project says which engine version it uses.
+
+<Fig name="a1-project" wide caption="<b>A project folder.</b> The top five hold your work and go into version control. The bottom four are rebuilt by Unreal whenever it needs them, so they stay out." />
+
+This course is written for **Unreal Engine 5.6 and newer**. Menus move a little between versions; where something is in a different place in yours, the editor's search box (top of most panels) will find it by name.
+
+## <span class="sec-tag">Step 1</span>Check your computer
+
+Unreal is demanding. It runs on Windows, macOS and Linux, but almost every tutorial (and this course) shows Windows, and Windows is where you'll package most games.
+
+| Part | Workable | Comfortable |
+|---|---|---|
+| CPU | 4 cores | 8 cores or more |
+| Memory | 16 GB | 32 GB or more |
+| Graphics card | DirectX 12 card with 4 GB, such as a GTX 1060 | 8 GB or more with hardware ray tracing, such as an RTX 3060 |
+| Disk | 100 GB free on an SSD | 250 GB or more on an NVMe SSD |
+
+The engine alone is around 40 to 60 GB once installed, and every project grows a cache of compiled shaders. Put both on your fastest drive.
+
+<Callout kind="tip" title="Short on power?">
+You can still follow the whole course. When a project feels slow, open **Settings > Engine Scalability Settings** in the editor toolbar and pick **Medium** or **Low**. That only changes how the editor looks while you work, not the game you'll ship.
+</Callout>
+
+## <span class="sec-tag">Step 2</span>Install the engine
+
+<Steps title="Install Unreal Engine 5">
+
+1. Go to **unrealengine.com**, choose **Download**, and install the **Epic Games Launcher**. Sign in or create a free Epic account.
+2. In the launcher, open **Unreal Engine** in the left column, then the **Library** tab.
+3. Next to **Engine Versions**, press **+**. A new slot appears. Click its version number and choose the newest 5.x release.
+4. Press **Install**. In the dialog, pick the install folder (an SSD), then press **Options**. Keep **Core Components** and **Starter Content**. Untick target platforms you don't need yet, such as Android, iOS and Linux, to save space. You can add them later from the same Options menu.
+5. Press **Install** and wait. It's a big download; the launcher shows progress at the bottom of the Library tab.
+6. When it's done, press **Launch** on that engine slot.
+
+</Steps>
+
+If you plan to write C++ (Sheet 3 onwards), you'll also need **Visual Studio 2022** with the "Game development with C++" workload, or JetBrains **Rider**. Lesson 3-1 walks through that. Blueprints need nothing extra.
+
+## <span class="sec-tag">Step 3</span>Create a project
+
+When the engine launches, the **Unreal Project Browser** opens.
+
+<Steps title="Create a third-person project">
+
+1. Choose **Games** on the left, then the **Third Person** template. Templates give you a working character, camera and input so you have something to play straight away.
+2. Under **Project Defaults** on the right, set:
+   - **Blueprint** (not C++). You can add C++ to a Blueprint project at any time; lesson 3-1 does exactly that.
+   - **Target Platform: Desktop**.
+   - **Quality Preset: Maximum**, or **Scalable** if your graphics card is modest.
+   - **Starter Content: on**. It's a small set of meshes and materials that later lessons use.
+   - **Raytracing: off**. You can turn it on later in Project Settings.
+3. Set the **Project Location** to a short path with no spaces, such as `D:\Unreal\`, and the **Project Name** to `MyGame` (letters and numbers only, no spaces). C++ class names and module names come from this name later.
+4. Press **Create**. The first start compiles shaders, which can take several minutes. Later starts are much faster.
+
+</Steps>
+
+<Callout kind="warn" title="Why the short path?">
+Windows has a 260-character limit on file paths in many tools. Unreal makes deep folder trees, especially in `Intermediate/` and `DerivedDataCache/`, and a project in `C:\Users\Your Name\Documents\Unreal Projects\My Great Game\` can hit that limit and fail to build in strange ways. A short path avoids the whole problem.
+</Callout>
+
+Press the green **Play** button in the toolbar (or <kbd>Alt</kbd>+<kbd>P</kbd>). You're controlling the template's character with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>, the mouse and <kbd>Space</kbd>. Press <kbd>Esc</kbd> to stop. That's **Play In Editor**, or PIE, and you'll use it hundreds of times a day.
+
+## <span class="sec-tag">Step 4</span>Your own level, opened by default
+
+The template opens its own example map. Make your own, so you know exactly what's in it.
+
+<Steps title="Make and set a default level">
+
+1. In the **Content Drawer** (<kbd>Ctrl</kbd>+<kbd>Space</kbd>, or the button at the bottom left), make a folder `Content/MyGame/Maps`. Keeping your own work under one top folder named after the project keeps it apart from templates and store assets.
+2. Choose **File > New Level**, then **Basic**. You get a floor, a sky and a light.
+3. **File > Save Current Level As** and save it as `L_Sandbox` in that folder. The `L_` prefix is a common naming convention for levels (it's in the table below).
+4. Open **Edit > Project Settings > Maps & Modes**. Set both **Editor Startup Map** and **Game Default Map** to `L_Sandbox`.
+5. In the same page, look at **Default GameMode**: it's `BP_ThirdPersonGameMode`. That's why pressing Play in your empty level still gives you the third-person character. Lesson 4-1 explains game modes properly.
+6. Press Play. You start on the floor of your new level.
+
+</Steps>
+
+### Naming things
+
+Unreal projects collect thousands of assets, and the Content Browser's search is your main tool for finding them. Prefixes make search work. Most studios use a version of this:
+
+| Prefix | Asset | Example |
+|---|---|---|
+| `L_` | Level (map) | `L_Sandbox` |
+| `BP_` | Blueprint class | `BP_Door` |
+| `SM_` | Static mesh | `SM_Crate` |
+| `SK_` | Skeletal mesh | `SK_Guard` |
+| `M_` / `MI_` | Material / material instance | `M_Metal`, `MI_Metal_Rusty` |
+| `T_` | Texture | `T_Brick_D` (colour), `T_Brick_N` (normal map) |
+| `WBP_` | Widget Blueprint (UI) | `WBP_HUD` |
+| `IA_` / `IMC_` | Input Action / Input Mapping Context | `IA_Jump`, `IMC_Default` |
+| `NS_` | Niagara system (effects) | `NS_Spark` |
+
+## <span class="sec-tag">Step 5</span>Version control from day one
+
+Unreal projects break. An asset gets corrupted, a Blueprint change makes things worse, a plugin update stops the project opening. Version control lets you step back to yesterday in seconds. Set it up now, while the project is small.
+
+Unreal assets are binary files, often large. Plain Git handles them poorly, so use **Git LFS** (Large File Storage), which stores big files separately and keeps the repository fast. (Many studios use Perforce instead; it works with Unreal out of the box but needs a server. Git and LFS are free and fine for one person or a small team.)
+
+First, the files Git should ignore. Save this as `.gitignore` in the project folder, next to `MyGame.uproject`:
+
+<Code file=".gitignore" on="the project folder">
+```text
+# Rebuilt by Unreal: never commit these
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+.vs/
+.idea/
+*.sln
+*.suo
+*.VC.db
+
+# Plugins keep their own build folders too
+Plugins/*/Binaries/
+Plugins/*/Intermediate/
+```
+</Code>
+
+Then the files Git LFS should store. Save this as `.gitattributes` in the same place:
+
+<Code file=".gitattributes" on="the project folder">
+```text
+# Unreal assets and maps
+*.uasset filter=lfs diff=lfs merge=lfs -text lockable
+*.umap   filter=lfs diff=lfs merge=lfs -text lockable
+
+# Source art and audio you might keep in the repository
+*.fbx filter=lfs diff=lfs merge=lfs -text
+*.png filter=lfs diff=lfs merge=lfs -text
+*.tga filter=lfs diff=lfs merge=lfs -text
+*.wav filter=lfs diff=lfs merge=lfs -text
+*.psd filter=lfs diff=lfs merge=lfs -text
+```
+</Code>
+
+`lockable` lets a team member lock a file while they edit it. Binary files can't be merged, so two people editing the same Blueprint at once means one of them loses their work; locks prevent that.
+
+<Steps title="Make the first commit">
+
+1. Install **Git** and **Git LFS** (git-scm.com and git-lfs.com). On Windows, Git for Windows includes LFS.
+2. **Close the Unreal editor.** It holds files open.
+3. Open a terminal in the project folder and run the commands below.
+4. Create an empty repository on GitHub (or GitLab), then add it as `origin` and push, using the commands at the end.
+
+</Steps>
+
+```bash
+git init
+git lfs install
+git add .gitattributes .gitignore
+git add .
+git status            # check: no Binaries/, Intermediate/, Saved/ or DerivedDataCache/ listed
+git commit -m "New third-person project with L_Sandbox as the default map"
+
+git remote add origin https://github.com/YOUR-NAME/MyGame.git
+git branch -M main
+git push -u origin main
+```
+
+`.gitattributes` must be committed before (or with) the first asset, so LFS catches every `.uasset` from the start. If you added assets first, `git lfs migrate import --include="*.uasset,*.umap"` fixes it.
+
+<Callout kind="unreal" title="Revision control inside the editor">
+Unreal has a built-in revision control panel (bottom right of the editor, or **Tools > Revision Control**) that can talk to Git or Perforce and show which assets you've changed. It's handy for seeing what's modified; many people still commit from a terminal or a Git app such as GitHub Desktop or Fork.
+</Callout>
+
+## <span class="sec-tag">Step 6</span>Settings worth changing now
+
+<Steps title="Editor preferences">
+
+1. **Edit > Editor Preferences > Loading & Saving**: check that **Enable Auto Save** is on, and set the frequency to 10 minutes. Autosaves land in `Saved/Autosaves/`; they've rescued many a crashed afternoon.
+2. **Editor Preferences > Level Editor > Play**: set **New Viewport Resolution** to your monitor's shape (for example 1920×1080) so **Play > New Editor Window** previews the real proportions.
+3. **Editor Preferences > General > Performance**: turn on **Use Less CPU when in Background**, so the editor doesn't heat your room while you read a tutorial.
+
+</Steps>
+
+## <span class="sec-tag">When it goes wrong</span>Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| Project takes ages to open the first time | Shader compiling | Normal once. Watch the counter at the bottom right; later opens are quick |
+| "The following modules are missing or built with a different engine version" | A C++ project opened without its compiled code | Press **Yes** to rebuild (needs Visual Studio or Rider; lesson 3-1) |
+| Play starts in the template's map, not yours | Game Default Map not set | **Project Settings > Maps & Modes** |
+| Git push is huge or rejected | `.uasset` files went in without LFS | Commit `.gitattributes` first; `git lfs migrate import` to fix history |
+| Strange build errors about missing files | Path too long | Move the project to a short path such as `D:\Unreal\MyGame` |
+
+## <span class="sec-tag">Check yourself</span>Quiz
+
+<Quiz q={[
+  {q:'What does the .uproject file hold?', o:['All of the game\'s assets','The project\'s settings such as engine version, modules and plugins','Compiled shaders','Your autosaves'], a:1, w:'It\'s a small text file describing the project. Double-clicking it opens the project in the right engine version.'},
+  {q:'Which folder should go into version control?', o:['Saved/','Intermediate/','Content/','DerivedDataCache/'], a:2, w:'Content/ holds your levels, Blueprints and assets. The others are rebuilt by Unreal and belong in .gitignore.'},
+  {q:'Why use Git LFS for an Unreal project?', o:['Git cannot store binary files at all','Large binary .uasset files make a plain Git repository slow and huge; LFS stores them separately','LFS compiles C++','Epic requires it'], a:1, w:'LFS keeps big binaries out of Git\'s normal history, so cloning and fetching stay fast.'},
+  {q:'You made L_Sandbox but Play still opens the template map in a packaged game. What did you miss?', o:['Saving the level','Setting Game Default Map in Project Settings > Maps & Modes','Turning on Starter Content','Building lighting'], a:1, w:'Editor Startup Map is what the editor opens; Game Default Map is what the game opens.'},
+  {q:'Why choose a Blueprint project rather than C++ when starting?', o:['Blueprint projects can never use C++','You can add C++ to a Blueprint project later at any time, and Blueprint projects need no compiler to start','C++ projects can\'t use templates','Blueprint projects run faster'], a:1, w:'Adding a C++ class turns a Blueprint project into a C++ one. Starting with Blueprints keeps the first steps simple.'}
+]} />
+
+## <span class="sec-tag">Practise</span>Exercises
+
+### 1. A tidy folder structure
+
+Create this structure under `Content/MyGame/`: `Maps`, `Blueprints`, `Materials`, `Meshes`, `Textures`, `UI`, `Audio`. Then move `L_Sandbox` if it isn't in `Maps` already. Commit the result.
+
+<details>
+<summary>Show a solution</summary>
+
+In the Content Drawer, right-click `MyGame` and choose **New Folder** for each one. To move a level, drag it onto the `Maps` folder and choose **Move Here**.
+
+Unreal leaves small **redirector** files behind when you move assets, so old references still work. Clean them up with a right-click on the `Content` folder and **Update Redirector References** (called **Fix Up Redirectors** in older versions). Do this before committing, otherwise the repository fills with redirectors.
+
+Note that Git doesn't track empty folders. Unreal doesn't create a file for an empty Content folder either, so empty folders vanish when someone else clones the project. They come back once something is saved in them.
+</details>
+
+### 2. A second engine version
+
+Install a second engine version in the launcher (say, the one before the newest). Make a copy of your project and open it in the other version. What happens?
+
+<details>
+<summary>Show a solution</summary>
+
+Opening a project in a newer engine version asks whether to **Open a copy** or **Convert in-place**. Opening in an *older* version usually refuses or warns that assets were saved in a newer version and can't be loaded.
+
+Lessons learned:
+- Assets saved by a newer engine can't be opened by an older one. Pick one version for a project and the whole team uses that.
+- Upgrade deliberately, on a Git branch, after reading the release notes. If something breaks, switch back to `main`.
+
+Right-click the `.uproject` file in Windows Explorer and choose **Switch Unreal Engine version** to change which installed engine it uses.
+</details>
+
+### 3. Undo a disaster
+
+Delete the floor and the light from `L_Sandbox`, save, and close the editor. Now get the level back with Git.
+
+<details>
+<summary>Show a solution</summary>
+
+```bash
+git status                                   # shows Content/MyGame/Maps/L_Sandbox.umap modified
+git restore Content/MyGame/Maps/L_Sandbox.umap
+```
+
+Open the project again: the floor and light are back. If you had already committed the broken version, `git log -- Content/MyGame/Maps/L_Sandbox.umap` lists its history, and `git restore --source=<older commit> Content/MyGame/Maps/L_Sandbox.umap` brings back that version.
+
+Always close the editor (or at least close the level) before restoring files it has open, or it may save over your restore.
+</details>
